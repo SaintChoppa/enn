@@ -117,9 +117,8 @@ function paintChosen() {
 function choose(feel) {
   // el laboratorio comparte origen con Enn: misma preferencia y mismo documento
   setFeel(feel, hostRoot);
-  try {
-    localStorage.setItem("enn.motionFeel", feel);
-  } catch {}
+  // la preferencia la guarda Enn (prefs, Sprint 5): se le avisa
+  if (host) host.document.dispatchEvent(new CustomEvent("enn:lab-feel", { detail: feel }));
   paintChosen();
 }
 

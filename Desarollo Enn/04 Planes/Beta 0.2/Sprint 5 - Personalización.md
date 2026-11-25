@@ -1,13 +1,13 @@
 ---
 resumen: Sprint 5 de la beta 0.2. Botón y panel de personalización en el modo Simple (opacidad del color, estilo, fondo, efectos, opciones futuras) y destello de bordes con los picos de sonido, con limitador de seguridad.
-estado: propuesto
-actualizado: 2026-11-15
+estado: hecho, falta la revisión a mano del propietario
+actualizado: 2026-11-24
 tags: [enn, beta, sprint, personalizacion]
 ---
 
 # Sprint 5 — Personalización
 
-Parte del [[Plan maestro - Beta 0.2]]. Necesita el Sprint 1 (`prefs`) y el Sprint 4 (movimiento, ola de color).
+Parte del [[Plan maestro - Beta 0.2]]. Necesita el Sprint 1 (`prefs`) y el Sprint 4 (movimiento, ola de color). Reparto en tareas: [[Sprint 5 - Tareas]].
 
 **Objetivo**: que el modo Simple se pueda ajustar al gusto desde un solo sitio, y que la app «respire» con la música en los bordes.
 
@@ -101,8 +101,8 @@ El selector «Reproduciendo» de Ajustes → Interfaz y el de inactividad se mud
 
 ## Hecho cuando
 
-- [ ] Botón y panel en Simple, con las secciones de arriba
-- [ ] Opciones nuevas se añaden solo declarándolas
-- [ ] Destello de bordes plata y adaptativo, con limitador probado
-- [ ] Hallazgos de contraste y texto diminuto de la auditoría (n.º 4 y 5) revisados de paso en los controles nuevos
-- [ ] Resultados en `05 Registro/Pruebas - Sprint 5.md`
+- [x] Botón y panel en Simple, con las secciones de arriba
+- [x] Opciones nuevas se añaden solo declarándolas
+- [x] Destello de bordes plata y adaptativo, con limitador probado
+- [x] Hallazgos de contraste y texto diminuto de la auditoría (n.º 4 y 5) revisados de paso en los controles nuevos
+- [x] Resultados en [[Pruebas - Sprint 5]]

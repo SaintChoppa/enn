@@ -1,6 +1,10 @@
-import { applyPalette, extractPalette, SILVER } from "./palette.js";
+import { applyPalette, extractPalette, SILVER, setColorIntensity } from "./palette.js";
 import { createWave } from "./wave.js";
 import { createModeSwitch } from "./modeswitch.js";
+import { createPrefs, PREFS_SCHEMA } from "./prefs.js";
+import { mountPersonalize, backgroundLook } from "./personalize.js";
+import { createEdgeFlash, shouldRun as edgeShouldRun } from "./edgeflash.js";
+import { VizFeed, clock as vizClock } from "./viz/common.js";
 import { initViz } from "./viz/index.js";
 import { initSearch } from "./search.js";
 import { summarize as dlSummarize, fmtSpeed } from "./dl-anim.js";
@@ -8,24 +12,58 @@ import { createRecoGate, mountRecoCard } from "./reco.js";
 import { initSelects, openSelect } from "./select.js";
 import { mark as perfMark, idleProbe, report as perfReport } from "./perf.js";
 import {
-  feelOf, setFeel, setMotionLevel, motionLevel, syncStill, spring, originFor, rollText, whenDone,
+  setFeel, setMotionLevel, motionLevel, syncStill, spring, originFor, rollText, whenDone,
   occurrenceKeys, measureFlip, playFlip, staggerDelay, tabDir,
 } from "./motion.js";
+
+// Sprint 5, T1: preferencias con esquema (prefs.js). El motor las guarda en
+// prefs.json; una copia en localStorage («enn.prefs») las deja listas aquí,
+// antes del primer pintado y sin esperar a nadie. Las claves antiguas `enn.*`
+// solo se leen la primera vez, para migrarlas.
+const prefs = createPrefs({
+  legacyStorage: (() => {
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  })(),
+  cache: {
+    get: () => localStorage.getItem("enn.prefs"),
+    set: (s) => localStorage.setItem("enn.prefs", s),
+  },
+  backend: {
+    load: () => window.__TAURI__.core.invoke("prefs_get"),
+    save: (o) => window.__TAURI__.core.invoke("prefs_set", { prefs: o }),
+  },
+});
+const prefsStart = prefs.loadSync();
+/// Destello de bordes (Sprint 5, T5): se arranca o se para cuando cambia lo que
+/// lo permite (sonar, modo, ventana, mini, ajustes). Se conecta más abajo.
+let syncEdgeHook = () => {};
+// las del motor llegan después y ganan (avisan a sus oyentes si cambian).
+// Si no había nada en el almacén local (WebView borrado) y el motor trae
+// otras, la app ya arrancó con los valores por defecto: se recarga una vez
+// para arrancar con las buenas (después ya hay copia, así que no se repite).
+prefs.load().then((r) => {
+  if (prefsStart.source === "none" && r && r.changed && r.changed.length) location.reload();
+}).catch(() => {});
+// lo pendiente de guardar no se pierde al cerrar la ventana
+window.addEventListener("pagehide", () => { prefs.flush(); });
 
 // Sprint 4: carácter (cuánto rebota) y nivel de animación, antes del primer
 // pintado para que nada arranque con la curva equivocada.
 (() => {
-  let feel = null;
-  let level = null;
-  try {
-    feel = localStorage.getItem("enn.motionFeel");
-    level = localStorage.getItem("enn.motionLevel");
-  } catch {}
-  setFeel(feel);
-  setMotionLevel(level);
+  setFeel(prefs.get("motion.feel"));
+  setMotionLevel(prefs.get("motion.level"));
+  prefs.on("motion.feel", (v) => setFeel(v));
+  prefs.on("motion.level", (v) => setMotionLevel(v));
   // «reducir movimiento» de Windows puede cambiar con Enn abierto
   try {
-    window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => syncStill());
+    window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+      syncStill();
+      syncEdgeHook();
+    });
   } catch {}
 })();
 
@@ -202,13 +240,10 @@ function saveQueue() {
   try { localStorage.setItem("enn.queue", JSON.stringify(session)); } catch {}
 }
 function saveModes() {
-  try { localStorage.setItem("enn.modes", JSON.stringify({ r: repeatMode })); } catch {}
+  prefs.set("repeat.mode", repeatMode);
 }
 function loadModes() {
-  try {
-    const m = JSON.parse(localStorage.getItem("enn.modes") || "null");
-    if (m) repeatMode = m.r ?? 0;
-  } catch {}
+  repeatMode = prefs.get("repeat.mode");
 }
 /// Lo que el usuario puso en cola y aún no ha sonado (sin las elecciones
 /// de la radio, que viajan por delante escondidas).
@@ -1101,13 +1136,13 @@ el.repeat.addEventListener("click", () => {
 
 const radioBtn = document.getElementById("btn-radio");
 if (radioBtn) {
-  try { radioOn = localStorage.getItem("enn.radio") === "1"; } catch {}
+  radioOn = prefs.get("radio.on");
   radioBtn.classList.toggle("active", radioOn);
   radioBtn.addEventListener("click", () => {
     // en las dos vistas es la radio (ADR #152; antes, en Escenario, era el aleatorio)
     if (!radioOn && !library.length) return toast("Añade una carpeta de música para usar la radio");
     radioOn = !radioOn;
-    try { localStorage.setItem("enn.radio", radioOn ? "1" : "0"); } catch {}
+    prefs.set("radio.on", radioOn);
     if (radioOn) {
       // con la cola vacía (o nada sonando) empieza a sonar ya
       if (engineState === "idle" && !playPending) radioOrSoon();
@@ -1377,11 +1412,7 @@ function paintRest() {
 
 // ---- vistas de «Todas las pistas» (petición del propietario, 2026-11-12; ADR #153)
 const LIB_LAYOUTS = ["rows", "grid", "wheel", "compact"];
-let libLayout = "rows";
-try {
-  const s = localStorage.getItem("enn.libLayout");
-  if (LIB_LAYOUTS.includes(s)) libLayout = s;
-} catch {}
+let libLayout = prefs.get("library.layout");
 const layoutBox = $("lib-layouts");
 function paintLayouts() {
   if (layoutBox) {
@@ -1395,7 +1426,7 @@ function setLibLayout(v) {
   if (!LIB_LAYOUTS.includes(v) || v === libLayout) return;
   const from = libLayout;
   libLayout = v;
-  try { localStorage.setItem("enn.libLayout", v); } catch {}
+  prefs.set("library.layout", v);
   // Sprint 4: foto de las carátulas visibles antes de cambiar…
   const arts = from === "wheel" || v === "wheel" ? null : artRects();
   el.libList.scrollTop = 0;
@@ -1680,10 +1711,7 @@ const LIB_SORTS = {
   plays: { label: "Más escuchadas", dir: -1, key: (t) => playCountOf(t.path) },
 };
 let libSort = { by: "mtime", rev: false };
-try {
-  const s = JSON.parse(localStorage.getItem("enn.libSort") || "null");
-  if (s && LIB_SORTS[s.by]) libSort = { by: s.by, rev: !!s.rev };
-} catch {}
+if (LIB_SORTS[prefs.get("library.sort")]) libSort = { by: prefs.get("library.sort"), rev: prefs.get("library.sortRev") };
 let playCounts = null;
 function playCountOf(path) {
   if (!playCounts) {
@@ -1719,7 +1747,8 @@ function sortFiltered() {
     dirBtn.title = libSort.rev ? "Orden invertido" : "Orden normal";
   };
   const apply = () => {
-    try { localStorage.setItem("enn.libSort", JSON.stringify(libSort)); } catch {}
+    prefs.set("library.sort", libSort.by);
+    prefs.set("library.sortRev", libSort.rev);
     paint();
     sortFiltered();
     libWinEnd = 500;
@@ -2964,11 +2993,7 @@ document.addEventListener("enn:palette", () => {
 // Sensibilidad de las barras (petición del propietario, 2026-11-13; ADR #158):
 // barra horizontal mínima abajo a la derecha del ecualizador grande. ×0,5 a
 // ×2, recordada en `enn.specSens`.
-let specSens = 1;
-try {
-  const s = Number(localStorage.getItem("enn.specSens"));
-  if (s >= 0.5 && s <= 2) specSens = s;
-} catch {}
+let specSens = prefs.get("spectrum.sensitivity");
 (function sensBar() {
   const host = $("stage-eq");
   if (!host) return;
@@ -2997,7 +3022,7 @@ try {
     r.value = String(v);
     specSens = v;
     paint();
-    try { localStorage.setItem("enn.specSens", String(v)); } catch {}
+    prefs.set("spectrum.sensitivity", v);
     specKick();
   });
   // doble clic: vuelve a ×1
@@ -3403,6 +3428,7 @@ function updatePlayBtn() {
   const ready = playing || !!currentPath || duration > 0 || queued;
   el.play.disabled = !ready;
   el.play.title = ready ? "Reproducir/Pausar (espacio)" : "Añade música para empezar";
+  syncEdgeHook();
 }
 
 let lastTitle = "";
@@ -3421,6 +3447,8 @@ const wave = createWave({
   mini: () => document.body.classList.contains("mini"),
   level: () => motionLevel(),
   busy: () => document.documentElement.classList.contains("mode-vt") || document.documentElement.classList.contains("mode-fade"),
+  // Personalizar → Color → «Al cambiar de canción: Solo fundido»
+  off: () => prefs.get("color.waves") === "fundido",
   storage: {
     get: () => localStorage.getItem("enn.waveSlow"),
     set: (v) => localStorage.setItem("enn.waveSlow", v),
@@ -3492,6 +3520,8 @@ function takeWave() {
 /// Color de la carátula `uri` con su ola. Si mientras se extrae cambió la
 /// canción o se pausó, no se aplica (llegaría tarde y taparía la buena).
 async function paintFromArt(uri, cause) {
+  // Personalizar → Color → «Seguir el color de la canción» apagado: plata
+  if (!prefs.get("color.follow")) return paintSilver(cause);
   const p = await extractPalette(uri);
   if (lastArtUri !== uri || !playing) return;
   wave.change(p, cause);
@@ -3499,6 +3529,13 @@ async function paintFromArt(uri, cause) {
 function paintSilver(cause) {
   wave.change(SILVER, cause);
 }
+// Personalizar → Color (Sprint 5, T4)
+setColorIntensity(prefs.get("color.intensity") / 100);
+prefs.on("color.intensity", (v) => setColorIntensity(v / 100));
+prefs.on("color.follow", () => {
+  if (playing && lastArtUri) paintFromArt(lastArtUri, { cause: "other" });
+  else paintSilver({ cause: "other" });
+});
 
 async function setMiniArt(path) {
   let uri = artCache.get(path);
@@ -3757,7 +3794,7 @@ function setupDivider() {
       const rect = app.getBoundingClientRect();
       const w = clampQw(rect.right - ev.clientX, rect.width);
       app.style.setProperty("--qw", w + "px");
-      try { localStorage.setItem("enn.qw", String(Math.round(w))); } catch {}
+      prefs.set("queue.width", Math.round(w));
     };
     const up = (ev) => {
       split.classList.remove("dragging");
@@ -3800,13 +3837,11 @@ function applyLibWidth(w) {
 /// la ventana es más pequeña se recorta lo justo para que quepa y, al volver a
 /// agrandarla, se recupera el ancho que el propietario eligió.
 function reapplyLibW() {
-  let saved = 320;
-  try { saved = Number(localStorage.getItem("enn.libW")) || 320; } catch {}
-  applyLibWidth(saved);
+  applyLibWidth(prefs.get("library.width") || 320);
 }
 
 function saveLibW(w) {
-  try { localStorage.setItem("enn.libW", String(clampLibW(w))); } catch {}
+  prefs.set("library.width", clampLibW(w));
 }
 
 function setLibCollapsed(collapsed) {
@@ -3815,16 +3850,14 @@ function setLibCollapsed(collapsed) {
   const label = collapsed ? "Desplegar el panel de pistas" : "Contraer el panel de pistas";
   libCollapseBtn.setAttribute("aria-label", label);
   libCollapseBtn.title = label;
-  try { localStorage.setItem("enn.libCollapsed", collapsed ? "1" : "0"); } catch {}
+  prefs.set("library.collapsed", collapsed);
 }
 
 libCollapseBtn.addEventListener("click", () => setLibCollapsed(!libPane.classList.contains("collapsed")));
 
 // estado recordado al abrir (el ancho se sanea si la ventana cambió)
 reapplyLibW();
-setLibCollapsed((() => {
-  try { return localStorage.getItem("enn.libCollapsed") === "1"; } catch { return false; }
-})());
+setLibCollapsed(prefs.get("library.collapsed"));
 
 // arrastre del borde izquierdo (mismo patrón que #split)
 libResize.addEventListener("pointerdown", (e) => {
@@ -4656,6 +4689,8 @@ if (btnMini) {
       const w = getCurrentWindow();
       document.body.classList.toggle("mini", mini);
       if (mini && recoCardRef && recoCardRef.open) recoCardRef.hide();
+      if (mini && personalize) personalize.close({ returnFocus: false });
+      syncEdgeHook();
       // en mini solo existe el pie: la botonera tiene que volver a él
       placeParts();
       // relajar el mínimo ANTES de encoger (si no, setSize se recorta al
@@ -4694,34 +4729,148 @@ const LIB_TABS = new Set(["all", "artist", "albums", "genre", "year", "activity"
 const SHELL_VIEWS = new Set(["nowplaying", "library", "downloads"]);
 
 // Visualizador (Cinta / Traza): canvas de fondo + su sección de Ajustes.
-const viz = initViz({ invoke });
+/// Personalizar → Fondo (Sprint 5, T4): visualizador, intensidad y desenfoque.
+const bgLook = () => backgroundLook({ kind: prefs.get("background.kind"), intensity: prefs.get("background.intensity"), blur: prefs.get("background.blur") });
+// un solo canal de análisis para el visualizador y el destello de bordes
+const vizFeed = new VizFeed(invoke);
+const viz = initViz({ invoke, look: bgLook(), feed: vizFeed });
+for (const id of ["background.kind", "background.intensity", "background.blur"]) prefs.on(id, () => viz.setLook(bgLook()));
+
+// ---------------------------------------------------------------- destello de bordes (Sprint 5, T5)
+// Cuatro franjas fijas con su degradado ya pintado (styles.css): por fotograma
+// solo cambia su opacidad, que resuelve la tarjeta gráfica sin repintar. La
+// lógica (limitador, umbral, envolvente) vive en edgeflash.js.
+const edgeEls = {};
+for (const k of ["top", "bottom", "left", "right"]) edgeEls[k] = document.querySelector(`#edgeflash .ef-${k}`);
+const edge = createEdgeFlash({
+  apply: (v) => {
+    for (const k of Object.keys(v)) if (edgeEls[k]) edgeEls[k].style.opacity = v[k].toFixed(3);
+  },
+  // la primera vez que destella, se avisa de dónde se apaga
+  onStart: (t) => {
+    edgeReport(t);
+    if (prefs.get("edge.noticeSeen")) return;
+    prefs.set("edge.noticeSeen", true);
+    toast("Los bordes se encienden con la música · se apaga en Personalizar → Efectos");
+  },
+});
+let edgeRaf = 0;
+let edgePoll = 0;
+/// Medida (como las de la ola): a los 20 s del primer destello de la sesión,
+/// una línea en el registro de depuración con cuántos hubo, el máximo en un
+/// segundo y el hueco más corto. Así se comprueba el limitador con música real.
+const edgeStarts = [];
+function edgeReport(t) {
+  if (edgeStarts.length && edgeStarts[0] < 0) return; // ya informado
+  edgeStarts.push(t);
+  if (t - edgeStarts[0] < 20000) return;
+  let maxSec = 0;
+  let minGap = Infinity;
+  for (let i = 0, j = 0; i < edgeStarts.length; i++) {
+    while (edgeStarts[i] - edgeStarts[j] >= 1000) j++;
+    maxSec = Math.max(maxSec, i - j + 1);
+    if (i) minGap = Math.min(minGap, edgeStarts[i] - edgeStarts[i - 1]);
+  }
+  invoke("dbg_log", { msg: `EDGE 20 s: ${edgeStarts.length} destellos, máx ${maxSec}/s, hueco mínimo ${Math.round(minGap)} ms` }).catch(() => {});
+  edgeStarts.length = 0;
+  edgeStarts.push(-1);
+}
+function edgeOk() {
+  return edgeShouldRun({
+    mode: shell.mode,
+    mini: document.body.classList.contains("mini"),
+    playing,
+    hidden: document.hidden,
+    still: still(),
+    on: prefs.get("edge.on"),
+    intensity: prefs.get("edge.intensity"),
+  });
+}
+function edgeFrame() {
+  edgeRaf = 0;
+  if (edge.tick(vizClock() * 1000)) edgeRaf = requestAnimationFrame(edgeFrame);
+}
+vizFeed.onOnsets((ons, la) => {
+  if (!edgeOk()) return;
+  edge.push(ons, la, prefs.get("edge.intensity") / 100);
+  if (!edgeRaf) edgeRaf = requestAnimationFrame(edgeFrame);
+});
+/// Sin visualizador que pida el análisis (fondo «Ninguno» o intensidad 0), el
+/// destello lo pide él: 30 veces por segundo y solo mientras puede dibujarse.
+function syncEdge() {
+  if (!edgeOk()) {
+    edge.clear();
+    if (edgePoll) {
+      clearInterval(edgePoll);
+      edgePoll = 0;
+    }
+    return;
+  }
+  if (edgePoll) return;
+  edgePoll = setInterval(() => {
+    if (!edgeOk()) return syncEdge();
+    if (vizClock() - vizFeed.lastReq > 0.06) vizFeed.request();
+  }, 33);
+}
+syncEdgeHook = syncEdge;
+
+/// Medida del Sprint 5 (T6): mientras suena en Simple, hasta 6 ventanas de
+/// 10 s por sesión dejan en el registro de depuración su tiempo por fotograma
+/// y si el destello estaba encendido (`FRAMES edge=on|off: …`), para comparar.
+let frameWins = 0;
+let frameRaf = 0;
+function frameProbe() {
+  if (frameRaf || frameWins >= 6) return;
+  const gaps = [];
+  let prev = 0;
+  let t0 = 0;
+  const step = (t) => {
+    frameRaf = 0;
+    if (!(playing && shell.mode === "simple" && !document.hidden)) return; // se corta: no cuenta
+    if (!t0) t0 = t;
+    if (prev) gaps.push(t - prev);
+    prev = t;
+    if (t - t0 < 10000) {
+      frameRaf = requestAnimationFrame(step);
+      return;
+    }
+    frameWins++;
+    const { avg, p95, max } = frameStats(gaps);
+    const f = (x) => x.toFixed(1);
+    invoke("dbg_log", { msg: `FRAMES edge=${prefs.get("edge.on") ? "on" : "off"}: avg ${f(avg)} ms, p95 ${f(p95)} ms, max ${f(max)} ms (${gaps.length} frames), ${longIn(performance.now() - 10000, performance.now())}` }).catch(() => {});
+    frameProbe();
+  };
+  frameRaf = requestAnimationFrame(step);
+}
+// se mira cada 2 s si toca medir; con las 6 ventanas hechas, se deja de mirar
+const frameProbeTimer = setInterval(() => {
+  if (frameWins >= 6) return clearInterval(frameProbeTimer);
+  if (playing && shell.mode === "simple" && !document.hidden) frameProbe();
+}, 2000);
+for (const id of ["edge.on", "edge.intensity", "motion.level"]) prefs.on(id, () => syncEdge());
+document.addEventListener("visibilitychange", () => syncEdge());
 
 function loadShell() {
-  try {
-    const m = localStorage.getItem("enn.mode");
-    if (m === "simple" || m === "studio") shell.mode = m;
-    // Ajustes → Interfaz → «Al abrir» (ADR #104)
-    const sm = localStorage.getItem("enn.startMode");
-    if (sm === "simple" || sm === "studio") shell.mode = sm;
-    const v = localStorage.getItem("enn.view");
-    if (SHELL_VIEWS.has(v)) shell.view = v;
-    const t = localStorage.getItem("enn.libTab");
-    if (LIB_TABS.has(t)) shell.libTab = t;
-    // de dónde volver al cerrar Descargas (nunca es «downloads»)
-    const p = localStorage.getItem("enn.prevView");
-    if (SHELL_VIEWS.has(p) && p !== "downloads") shell.prevView = p;
-  } catch {}
+  shell.mode = prefs.get("shell.mode");
+  // Ajustes → Interfaz → «Al abrir» (ADR #104)
+  const sm = prefs.get("shell.startMode");
+  if (sm === "simple" || sm === "studio") shell.mode = sm;
+  const v = prefs.get("shell.view");
+  if (SHELL_VIEWS.has(v)) shell.view = v;
+  const t = prefs.get("library.tab");
+  if (LIB_TABS.has(t)) shell.libTab = t;
+  // de dónde volver al cerrar Descargas (nunca es «downloads»)
+  const p = prefs.get("shell.prevView");
+  if (SHELL_VIEWS.has(p) && p !== "downloads") shell.prevView = p;
   // Studio no tiene "Reproduciendo" en el menú: arranca en la biblioteca
   if (shell.mode === "studio" && shell.view === "nowplaying") shell.view = "library";
 }
 
 function saveShell() {
-  try {
-    localStorage.setItem("enn.mode", shell.mode);
-    localStorage.setItem("enn.view", shell.view);
-    localStorage.setItem("enn.libTab", shell.libTab);
-    localStorage.setItem("enn.prevView", shell.prevView);
-  } catch {}
+  prefs.set("shell.mode", shell.mode);
+  prefs.set("shell.view", shell.view);
+  prefs.set("library.tab", shell.libTab);
+  prefs.set("shell.prevView", shell.prevView);
 }
 
 // Piezas que se mudan entre el pie y el escenario. Son los MISMOS nodos:
@@ -4843,36 +4992,20 @@ function setEqOpen(open) {
     // causa del +12 dB que aparecía solo). `inert` lo saca del foco y del clic.
     drawer.inert = !open;
   }
-  try {
-    localStorage.setItem("enn.eqOpen", open ? "1" : "0");
-  } catch {}
+  prefs.set("eq.open", open);
 }
 
 function setEqParamOpen(open) {
   eqParamBox.classList.toggle("hidden", !open);
   eqParamBtn.setAttribute("aria-pressed", String(open));
-  try {
-    localStorage.setItem("enn.eqParam", open ? "1" : "0");
-  } catch {}
+  prefs.set("eq.paramOpen", open);
 }
 
 eqOpenBtn.setAttribute("aria-controls", "np-eq-drawer");
 eqOpenBtn.addEventListener("click", () => setEqOpen(eqBox.dataset.collapsed === "1"));
 eqParamBtn.addEventListener("click", () => setEqParamOpen(eqParamBox.classList.contains("hidden")));
-setEqOpen((() => {
-  try {
-    return localStorage.getItem("enn.eqOpen") === "1";
-  } catch {
-    return false;
-  }
-})());
-setEqParamOpen((() => {
-  try {
-    return localStorage.getItem("enn.eqParam") !== "0";
-  } catch {
-    return true;
-  }
-})());
+setEqOpen(prefs.get("eq.open"));
+setEqParamOpen(prefs.get("eq.paramOpen"));
 
 function syncShell() {
   const b = document.body;
@@ -4906,6 +5039,7 @@ function syncShell() {
   saveShell();
   specKick();
   armIdle();
+  syncEdgeHook();
 }
 
 // ==========================================================================
@@ -4963,11 +5097,7 @@ function animateQueueIn() {
 // mezclador) y solo queda la portada. Es estado de sesión: no se persiste.
 // Solo con la portada a la vista: en Simple con la biblioteca o las descargas
 // abiertas, esconder el menú dejaría la lista sin su navegación.
-let IDLE_MS = 3000; // Ajustes → Interfaz → «Inactividad» (0 = nunca)
-try {
-  const v = Number(localStorage.getItem("enn.idleMs"));
-  if ([0, 3000, 5000, 10000].includes(v) && localStorage.getItem("enn.idleMs") !== null) IDLE_MS = v;
-} catch {}
+let IDLE_MS = prefs.get("idle.ms"); // Ajustes → Interfaz → «Inactividad» (0 = nunca)
 let idleTimer = 0;
 
 function idleAllowed() {
@@ -4988,20 +5118,22 @@ function focusInField() {
     a.tagName === "SELECT"
   );
 }
+/// Panel de personalización (Sprint 5, T3); se crea más abajo.
+let personalize = null;
 function overlayOpen() {
   const props = $("props");
   const ctx = $("ctx");
   return (
     (props && !props.classList.contains("hidden")) ||
     (ctx && !ctx.classList.contains("hidden")) ||
-    !!document.querySelector("dialog[open]")
+    !!document.querySelector("dialog[open]") ||
+    !!(personalize && personalize.isOpen())
   );
 }
 // Vistas de «Reproduciendo» (ADR #139): «stage» (Escenario, la predeterminada)
 // lleva la radio junto a la carátula y centra la tarjeta al quedar inactiva;
 // «classic» (Clásica) es la de antes, con la radio en «Siguientes».
-let npView = "stage";
-try { if (localStorage.getItem("enn.npView") === "classic") npView = "classic"; } catch {}
+let npView = prefs.get("nowplaying.view");
 const radioHome = $("btn-radio") ? $("btn-radio").parentElement : null;
 const repeatHome = { parent: $("btn-repeat") && $("btn-repeat").parentElement, next: $("btn-repeat") && $("btn-repeat").nextSibling };
 let sidePill = null;
@@ -5080,6 +5212,34 @@ function onActivity() {
 for (const ev of ["pointermove", "pointerdown", "wheel", "keydown", "touchstart"]) {
   window.addEventListener(ev, onActivity, { passive: true, capture: true });
 }
+
+// ---------------------------------------------------------------- personalización (Sprint 5, T3)
+// Botón arriba a la derecha (solo Simple) y panel flotante que se construye
+// desde el esquema de prefs.js. Cada cambio se aplica al momento: lo que la app
+// ya sabía hacer escucha aquí su preferencia.
+personalize = mountPersonalize({
+  button: $("btn-personalize"),
+  prefs,
+  schema: PREFS_SCHEMA,
+  anim: { spring, whenDone },
+  // con el panel abierto no entra el reposo (que escondería el botón)
+  onOpenChange: (on) => (on ? setIdle(false) : armIdle()),
+});
+prefs.on("nowplaying.view", (v) => {
+  npView = v;
+  applyNpView();
+});
+// se prepara el panel cuando la app está libre (en Simple; si se arranca en
+// Studio, al pasar a Simple), para que la primera apertura no dé un tirón
+function warmPersonalize() {
+  const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
+  idle(() => personalize.warm(), { timeout: 4000 });
+}
+warmPersonalize();
+prefs.on("idle.ms", (v) => {
+  IDLE_MS = v;
+  armIdle();
+});
 
 /// Cierra Descargas y vuelve a la vista desde la que se abrió; si no hay una
 /// válida, al inicio del modo actual (Simple → Reproduciendo, Studio → Biblioteca).
@@ -5163,6 +5323,9 @@ for (const [v, id] of Object.entries(PANEL_OF)) {
 /// teclado, directamente).
 function applyMode(m) {
   shell.mode = m;
+  // el panel de personalización es de Simple
+  if (m !== "simple" && personalize) personalize.close({ returnFocus: false });
+  if (m === "simple" && personalize) warmPersonalize();
   // cada modo tiene su inicio: Simple la portada grande, Studio la biblioteca.
   // Descargas sigue abierta al cambiar (petición del propietario, 2026-11-13).
   if (m === "simple") {
@@ -5737,43 +5900,25 @@ async function playSmoke() {
   // Interfaz → «Al abrir»
   const sm = $("set-start-mode");
   if (sm) {
-    try { sm.value = localStorage.getItem("enn.startMode") || "last"; } catch {}
-    sm.addEventListener("change", () => {
-      try {
-        if (sm.value === "last") localStorage.removeItem("enn.startMode");
-        else localStorage.setItem("enn.startMode", sm.value);
-      } catch {}
-    });
+    sm.value = prefs.get("shell.startMode");
+    sm.addEventListener("change", () => prefs.set("shell.startMode", sm.value));
   }
-  // Interfaz → «Rebote» y «Animaciones» (Sprint 4). Se aplican al momento.
-  const feelSel = $("set-feel");
-  if (feelSel) {
-    feelSel.value = feelOf();
-    feelSel.addEventListener("change", () => {
-      setFeel(feelSel.value);
-      try { localStorage.setItem("enn.motionFeel", feelSel.value); } catch {}
-    });
-    // el laboratorio también lo cambia: se refleja al reabrir Ajustes
-    openBtn.addEventListener("click", () => { feelSel.value = feelOf(); });
-  }
-  const motionSel = $("set-motion");
-  if (motionSel) {
-    motionSel.value = document.documentElement.dataset.motion || "completas";
-    motionSel.addEventListener("change", () => {
-      setMotionLevel(motionSel.value);
-      try { localStorage.setItem("enn.motionLevel", motionSel.value); } catch {}
-    });
-  }
-  // Interfaz → «Reproduciendo»
-  const nv = $("set-npview");
-  if (nv) {
-    nv.value = npView;
-    nv.addEventListener("change", () => {
-      npView = nv.value === "classic" ? "classic" : "stage";
-      try { localStorage.setItem("enn.npView", npView); } catch {}
-      applyNpView();
-    });
-  }
+  // Interfaz → «Personalizar…» (Sprint 5): «Reproduciendo», «Inactividad»,
+  // «Rebote» y «Animaciones» viven ahora en el panel de personalización, que
+  // es de Simple: desde Studio, se pasa a Simple y se abre al llegar.
+  // Todos los «Personalizar…» de Ajustes (Interfaz, Visualizador,
+  // Recomendaciones) por delegación: el del visualizador se vuelve a pintar.
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest || !e.target.closest("[data-open-personalize]")) return;
+    hide();
+    const go = () => personalize && personalize.open();
+    if (shell.mode !== "simple") {
+      setMode("simple");
+      setTimeout(go, 700);
+    } else {
+      setTimeout(go, 180);
+    }
+  });
   applyNpView();
   // Interfaz → «Abrir con Windows» (Sprint 1, T4; apagado por defecto).
   // El estado real vive en Windows: se consulta al abrir Ajustes.
@@ -5792,21 +5937,13 @@ async function playSmoke() {
       }
     });
   }
-  // Interfaz → «Inactividad»
-  const si = $("set-idle");
-  if (si) {
-    si.value = String(IDLE_MS);
-    si.addEventListener("change", () => {
-      IDLE_MS = Number(si.value);
-      try { localStorage.setItem("enn.idleMs", String(IDLE_MS)); } catch {}
-      armIdle();
-    });
-  }
 })();
 
 // ---------------------------------------------------------------- recomendaciones (Sprint 3, T7)
 const recoGate = createRecoGate();
-try { recoGate.setDisabled(localStorage.getItem("enn.recoOff") === "1"); } catch {}
+// Personalizar → Recomendaciones (Sprint 5): nunca, 1.ª y cada 3.ª, siempre
+recoGate.setFrequency(prefs.get("reco.frequency"));
+prefs.on("reco.frequency", (v) => recoGate.setFrequency(v));
 function recoReset(path) {
   recoFor = { path, data: null, asked: false };
   // lo propuesto era para la canción anterior
@@ -5825,11 +5962,8 @@ const recoCard = mountRecoCard({
   onDismiss: () => recoGate.dismissed(),
   onAccept: () => recoGate.accepted(),
   onNever: () => {
-    recoGate.setDisabled(true);
-    try { localStorage.setItem("enn.recoOff", "1"); } catch {}
-    const box = $("set-reco");
-    if (box) box.checked = false;
-    toast("No se volverá a mostrar · puedes activarlo en Ajustes → Recomendaciones");
+    prefs.set("reco.frequency", "nunca");
+    toast("No se volverá a mostrar · puedes activarlo en Personalizar → Recomendaciones");
   },
   artUrl: (path) => invoke("album_art", { path }),
 });
@@ -5882,9 +6016,10 @@ async function recoStep(s) {
 (function radioTuner() {
   const rb = $("btn-radio");
   if (!rb) return;
-  let tune = { variety: 1, selection: 0, coherence: 0 };
-  try { tune = { ...tune, ...JSON.parse(localStorage.getItem("enn.radioTuner") || "{}") }; } catch {}
-  const send = () => invoke("radio_tuner_set", tune).catch(() => {});
+  // Sprint 5: el mismo ajuste que Personalizar → Radio (prefs); este menú del
+  // clic derecho queda como atajo
+  const tune = () => ({ variety: prefs.get("radio.variety"), selection: prefs.get("radio.selection"), coherence: prefs.get("radio.coherence") });
+  const send = () => invoke("radio_tuner_set", tune()).catch(() => {});
   send();
   const pop = document.createElement("div");
   pop.className = "radio-tuner";
@@ -5897,7 +6032,8 @@ async function recoStep(s) {
     ["coherence", "Coherencia", [[-1, "Estricta"], [0, "Media"], [1, "Aventurera"]]],
   ];
   const paint = () => {
-    for (const b of pop.querySelectorAll("button[data-k]")) b.setAttribute("aria-pressed", String(tune[b.dataset.k] === Number(b.dataset.v)));
+    const t = tune();
+    for (const b of pop.querySelectorAll("button[data-k]")) b.setAttribute("aria-pressed", String(t[b.dataset.k] === Number(b.dataset.v)));
   };
   for (const [k, label, opts] of rows) {
     const row = document.createElement("div");
@@ -5913,18 +6049,19 @@ async function recoStep(s) {
       b.dataset.k = k;
       b.dataset.v = String(v);
       b.textContent = t;
-      b.addEventListener("click", () => {
-        tune[k] = v;
-        try { localStorage.setItem("enn.radioTuner", JSON.stringify(tune)); } catch {}
-        send();
-        paint();
-      });
+      b.addEventListener("click", () => prefs.set(`radio.${k}`, v));
       g.appendChild(b);
     }
     row.append(l, g);
     pop.appendChild(row);
   }
   document.body.appendChild(pop);
+  for (const k of ["variety", "selection", "coherence"]) {
+    prefs.on(`radio.${k}`, () => {
+      send();
+      paint();
+    });
+  }
   const close = () => {
     if (pop.hidden || pop._closing) return;
     const a = spring(pop, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(0.97)" }], "snappy", { duration: 120, easing: "ease-in", fill: "forwards" });
@@ -5971,14 +6108,6 @@ async function recoStep(s) {
   const key = $("set-lastfm");
   const stat = $("enrich-status");
   const now = $("btn-enrich-now");
-  const reco = $("set-reco");
-  if (reco) {
-    try { reco.checked = localStorage.getItem("enn.recoOff") !== "1"; } catch {}
-    reco.addEventListener("change", () => {
-      recoGate.setDisabled(!reco.checked);
-      try { localStorage.setItem("enn.recoOff", reco.checked ? "0" : "1"); } catch {}
-    });
-  }
   if (online) online.addEventListener("change", () => { ui.enrich_online = online.checked; persistSettings(); });
   if (key) key.addEventListener("change", () => { ui.lastfm_key = key.value.trim(); persistSettings(); });
   const paint = async () => {
@@ -6053,14 +6182,11 @@ async function recoStep(s) {
       sel.value = f;
       sel.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    try { localStorage.setItem("enn.dlFmt", f); } catch {}
+    prefs.set("downloads.format", f);
     paint();
     if (focus) pick.querySelector(`[data-fmt="${f}"]`)?.focus();
   };
-  try {
-    const saved = localStorage.getItem("enn.dlFmt");
-    if (FMTS.includes(saved)) sel.value = saved;
-  } catch {}
+  if (FMTS.includes(prefs.get("downloads.format"))) sel.value = prefs.get("downloads.format");
   pick.addEventListener("click", (e) => {
     const b = e.target.closest("button[data-fmt]");
     if (b) set(b.dataset.fmt);
@@ -6074,7 +6200,7 @@ async function recoStep(s) {
   });
   // si se cambia desde Ajustes, la pastilla lo refleja (y se recuerda)
   sel.addEventListener("change", () => {
-    try { localStorage.setItem("enn.dlFmt", sel.value); } catch {}
+    prefs.set("downloads.format", sel.value);
     paint();
   });
   paint();
@@ -6103,6 +6229,8 @@ init();
     frame = null;
   };
   document.addEventListener("enn:lab-close", close);
+  // «Usar este» del laboratorio: se guarda como cualquier preferencia
+  document.addEventListener("enn:lab-feel", (e) => prefs.set("motion.feel", e.detail));
   document.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey && e.altKey && e.shiftKey && e.code === "KeyM")) return;
     e.preventDefault();

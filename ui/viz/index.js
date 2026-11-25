@@ -56,12 +56,26 @@ function loadSettings() {
   }
 }
 
-export function initViz({ invoke }) {
+/// `look` (Sprint 5, T4): lo que se elige en Personalizar → Fondo
+/// ({ enabled, version, k, blur }, de backgroundLook en personalize.js). Manda
+/// sobre lo guardado aquí; los ajustes finos de cada versión siguen en Ajustes.
+export function initViz({ invoke, look = null, feed: sharedFeed = null }) {
   const body = document.body;
   const canvas = document.getElementById("viz");
   const S = loadSettings();
+  S.k = 1;
+  const takeLook = (l) => {
+    if (!l) return false;
+    const newVersion = !!(l.version && VERSIONS[l.version] && l.version !== S.version);
+    if (newVersion) S.version = l.version;
+    S.enabled = !!l.enabled;
+    S.blur = clamp(Number.isFinite(l.blur) ? l.blur : S.blur, 0, 24);
+    S.k = clamp(Number.isFinite(l.k) ? l.k : 1, 0, 1);
+    return newVersion;
+  };
+  takeLook(look);
   const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} };
-  const api = { setPlaying() {}, kick() {} };
+  const api = { setPlaying() {}, kick() {}, setLook(l) { takeLook(l); } };
   if (!canvas) return api;
 
   let gl = null;
@@ -77,11 +91,13 @@ export function initViz({ invoke }) {
   /// «Activado» y «Difuminado» se aplican al canvas por CSS (sin recompilar nada).
   function applyLook() {
     canvas.style.setProperty("--viz-blur", `${S.blur}px`);
+    canvas.style.setProperty("--viz-k", String(S.k));
     canvas.hidden = !S.enabled;
   }
   applyLook();
 
-  const feed = new VizFeed(invoke);
+  // el mismo canal de análisis que usa el destello de bordes (Sprint 5)
+  const feed = sharedFeed || new VizFeed(invoke);
   let renderer = null;
   let appPlaying = false;
   let raf = 0, last = 0, kickUntil = 0;
@@ -174,6 +190,17 @@ export function initViz({ invoke }) {
     kick(on ? 1.2 : 2);
   };
   api.kick = kick;
+  // Personalizar → Fondo, en vivo: otra versión se monta; lo demás es CSS
+  api.setLook = (l) => {
+    const newVersion = takeLook(l);
+    save();
+    if (newVersion) {
+      makeRenderer();
+      buildSettings(true);
+    }
+    applyLook();
+    kick();
+  };
 
   makeRenderer();
   resize();
@@ -201,32 +228,12 @@ export function initViz({ invoke }) {
       return;
     }
 
-    // activado
-    const en = h("input", { type: "checkbox" });
-    en.checked = S.enabled;
-    en.addEventListener("change", () => { S.enabled = en.checked; save(); applyLook(); kick(); });
-    host.appendChild(h("label", { class: "set-check" }, [en, h("span", { text: "Mostrar el visualizador de fondo" })]));
-
-    // difuminado en Simple
-    const bOut = h("span", { class: "set-val", text: `${S.blur} px` });
-    const bInp = h("input", { type: "range", min: "0", max: "24", step: "1", value: String(S.blur), "aria-label": "Difuminado en Simple" });
-    bInp.addEventListener("input", () => { S.blur = +bInp.value; bOut.textContent = `${S.blur} px`; save(); applyLook(); });
-    host.appendChild(h("label", { class: "set-slider" }, [h("span", { text: "Difuminado (Simple)" }), bInp, bOut]));
-
-    // selector de versión
-    const seg = h("div", { class: "seg", role: "radiogroup", "aria-label": "Versión del visualizador" });
+    // Sprint 5: qué fondo, su intensidad y su desenfoque se eligen en
+    // Personalizar → Fondo; aquí quedan los ajustes finos de la versión en uso
+    const link = h("button", { type: "button", class: "btn small", "data-open-personalize": "", text: "Personalizar…" });
+    host.appendChild(h("div", { class: "sd-row" }, [h("span", { class: "sd-label", text: "Fondo, intensidad y desenfoque" }), link]));
     const desc = h("p", { class: "set-hint" });
-    for (const [key, v] of Object.entries(VERSIONS)) {
-      seg.appendChild(h("button", {
-        type: "button", role: "radio", "aria-checked": String(S.version === key), text: v.name,
-        onclick: () => {
-          if (S.version === key) return;
-          S.version = key; save(); makeRenderer(); buildSettings(true);
-        },
-      }));
-    }
-    desc.textContent = VERSIONS[S.version].desc;
-    host.appendChild(h("div", { class: "set-row" }, [h("span", { class: "set-label", text: "Versión" }), seg]));
+    desc.textContent = `${VERSIONS[S.version].name}: ${VERSIONS[S.version].desc}`;
     host.appendChild(desc);
 
     // Personalizar render (plegado)

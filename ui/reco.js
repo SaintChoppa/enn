@@ -25,6 +25,9 @@ export function createRecoGate() {
   const shown = new Set();
   const idleKeys = new Set();
   let disabled = false;
+  // Personalizar → Recomendaciones (Sprint 5): «normal» = 1.ª escucha y cada
+  // 3.ª; «siempre» = en cada escucha (una vez por canción y sesión, igual)
+  let every = false;
   let streak = 0;
   let skipCounter = 0;
   return {
@@ -32,7 +35,7 @@ export function createRecoGate() {
       if (disabled || !key || shown.has(key)) return "no";
       if (durS && durS < MIN_DUR_S) return "no";
       if (blocked) return "no";
-      if (!isDueByPlays(plays) && repeatCycles !== 3) return "no";
+      if (!every && !isDueByPlays(plays) && repeatCycles !== 3) return "no";
       if (idle) {
         idleKeys.add(key);
         return "wait";
@@ -52,6 +55,11 @@ export function createRecoGate() {
     dismissed() { streak++; },
     accepted() { streak = 0; skipCounter = 0; },
     setDisabled(on) { disabled = !!on; },
+    /// "nunca", "normal" o "siempre".
+    setFrequency(f) {
+      disabled = f === "nunca";
+      every = f === "siempre";
+    },
   };
 }
 

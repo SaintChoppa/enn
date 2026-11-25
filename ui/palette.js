@@ -204,39 +204,60 @@ export async function extractPalette(src) {
 
 const rgb = (c) => `${c[0]}, ${c[1]}, ${c[2]}`;
 
+/// Variables CSS de la paleta `p` con la intensidad del color `k` (0–1,
+/// Personalizar → Color, Sprint 5): el tinte, el halo y los fondos suaves se
+/// escalan; el acento (botones, barra) no cambia. Con `k` = 0 todo es plata.
+export function paletteVars(p, k = 1) {
+  if (k <= 0) return paletteVars(SILVER, 1);
+  const a = p.accent;
+  const b = p.accent2;
+  const al = (x) => +(x * Math.min(1, k)).toFixed(4);
+  return {
+    // las variables *-rgb NO están registradas con @property, así que no
+    // transicionan: los canvas las leen para tener el color nuevo al instante
+    // (las registradas devolverían el valor a mitad del fundido CSS)
+    "--accent-rgb": rgb(a),
+    "--accent2-rgb": rgb(b),
+    "--accent": `rgb(${rgb(a)})`,
+    "--accent-2": `rgb(${rgb(b)})`,
+    "--accent-soft": `rgba(${rgb(a)}, ${al(0.16)})`,
+    "--accent-line": `rgba(${rgb(a)}, 0.38)`,
+    "--thumb": `rgb(${rgb(a)})`,
+    // el tinte es deliberadamente bajo: por encima de ~0.07 el plateado deja
+    // de leerse como metal y la app se vuelve monocroma del color del disco
+    "--tint": p.grey ? "rgba(0, 0, 0, 0)" : `rgba(${rgb(a)}, ${al(0.055)})`,
+    "--tint-strong": p.grey ? "rgba(0, 0, 0, 0)" : `rgba(${rgb(a)}, ${al(0.1)})`,
+    "--halo": `rgba(${rgb(a)}, ${al(0.3)})`,
+    "--halo-2": `rgba(${rgb(b)}, ${al(0.22)})`,
+  };
+}
+
 // Inyecta la paleta en :root. Solo se tocan variables de acento y tinte —
 // el plateado base vive en styles.css y no se mueve nunca.
 let lastKey = null;
+let intensity = 1;
+let lastPalette = SILVER;
+
+/// Intensidad del color (0–1). Se vuelve a aplicar la paleta que hay.
+export function setColorIntensity(k) {
+  const v = Math.max(0, Math.min(1, Number(k)));
+  if (!Number.isFinite(v) || v === intensity) return;
+  intensity = v;
+  applyPalette(lastPalette);
+}
 
 export function applyPalette(p) {
-  const r = document.documentElement.style;
-  const a = p.accent;
-  const b = p.accent2;
+  lastPalette = p;
   // Sprint 1: la misma paleta otra vez no hace nada. Antes, en reposo, el
   // sondeo la reaplicaba 4 veces por segundo: 13 variables en :root (estilo
   // de todo el documento recalculado) y un aviso que despertaba al
   // visualizador, que así no se detenía nunca (≈60 % de un núcleo sin música).
-  const key = `${rgb(a)}|${rgb(b)}|${p.grey ? 1 : 0}`;
+  const key = `${rgb(p.accent)}|${rgb(p.accent2)}|${p.grey ? 1 : 0}|${intensity}`;
   if (key === lastKey) return;
   lastKey = key;
 
-  // las variables *-rgb NO están registradas con @property, así que no
-  // transicionan: los canvas las leen para tener el color nuevo al instante
-  // (las registradas devolverían el valor a mitad del fundido CSS)
-  r.setProperty("--accent-rgb", rgb(a));
-  r.setProperty("--accent2-rgb", rgb(b));
-  r.setProperty("--accent", `rgb(${rgb(a)})`);
-  r.setProperty("--accent-2", `rgb(${rgb(b)})`);
-  r.setProperty("--accent-soft", `rgba(${rgb(a)}, 0.16)`);
-  r.setProperty("--accent-line", `rgba(${rgb(a)}, 0.38)`);
-  r.setProperty("--thumb", `rgb(${rgb(a)})`);
-
-  // el tinte es deliberadamente bajo: por encima de ~0.07 el plateado deja
-  // de leerse como metal y la app se vuelve monocroma del color del disco
-  r.setProperty("--tint", p.grey ? "rgba(0, 0, 0, 0)" : `rgba(${rgb(a)}, 0.055)`);
-  r.setProperty("--tint-strong", p.grey ? "rgba(0, 0, 0, 0)" : `rgba(${rgb(a)}, 0.1)`);
-  r.setProperty("--halo", `rgba(${rgb(a)}, 0.3)`);
-  r.setProperty("--halo-2", `rgba(${rgb(b)}, 0.22)`);
+  const r = document.documentElement.style;
+  for (const [k, v] of Object.entries(paletteVars(p, intensity))) r.setProperty(k, v);
 
   // los visualizadores pintan en canvas, que no ve las variables CSS por su
   // cuenta: se les avisa para que reconstruyan su degradado

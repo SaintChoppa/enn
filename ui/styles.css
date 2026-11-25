@@ -124,6 +124,8 @@ body {
   height: 100%;
   z-index: 0;
   pointer-events: none;
+  /* Personalizar → Fondo → intensidad (Sprint 5) */
+  opacity: var(--viz-k, 1);
   transition:
     filter 420ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
     opacity 420ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
@@ -137,7 +139,7 @@ body[data-mode="simple"] #viz {
      la tarjeta. Se ajusta en Ajustes → Visualizador → Difuminado. */
   filter: blur(var(--viz-blur, 8px)) saturate(1.15);
   transform: scale(1.06);
-  opacity: 0.9;
+  opacity: calc(0.9 * var(--viz-k, 1));
 }
 
 body.mini #viz {
@@ -6989,4 +6991,342 @@ body[data-idle="1"] .np-side-pill {
 :root[data-still] *::before,
 :root[data-still] *::after {
   transition-property: opacity, color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, box-shadow, filter, backdrop-filter, visibility !important;
+}
+
+/* ---------------------------------------------------------------- Sprint 5, T3: personalización
+   Botón (solo Simple): el logo de Enn dentro de un cuadrado plateado de
+   esquinas redondeadas; la cara oscura del logo se lee sobre la plata y sus
+   claros siguen al color de la canción. El panel flota bajo el botón (no es
+   una ventana modal: detrás se ven los cambios en vivo) y se construye desde
+   el esquema de prefs.js (ui/personalize.js). */
+.pz-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 9px;
+  background: linear-gradient(160deg, #e4e5e8 0%, #b9bbc1 55%, #9a9ca3 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 1px 2px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: transform var(--t-release) var(--ease-spring), filter 160ms ease;
+}
+.pz-btn .brand-logo {
+  width: 22px;
+  height: 22px;
+}
+.pz-btn:hover {
+  filter: brightness(1.06);
+}
+.pz-btn:active {
+  transform: scale(0.94);
+  transition-duration: 90ms;
+}
+.pz-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.pz-btn[aria-expanded="true"] {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 0 0 2px var(--accent-line);
+}
+/* solo en Simple y fuera del modo mini */
+body[data-mode="studio"] .pz-btn,
+body.mini .pz-btn {
+  display: none;
+}
+
+.pz {
+  position: fixed;
+  z-index: 75;
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(18, 19, 23, 0.95);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+.pz[hidden] {
+  display: none;
+}
+.pz-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 8px 6px 16px;
+}
+.pz-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.pz-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 14px;
+}
+.pz-sec {
+  padding: 10px 0 4px;
+  border-top: 1px solid var(--border);
+}
+.pz-sec:first-child {
+  border-top: 0;
+}
+.pz-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+/* auditoría n.º 4 y 5: nada por debajo de 11 px y contraste suficiente */
+.pz-sec-title {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.pz-reset {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.pz-reset:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+.pz-reset:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.pz-row {
+  display: flex;
+  flex-wrap: wrap; /* si el control no cabe junto al nombre, baja a su línea */
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 7px 0;
+}
+.pz-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.pz-label {
+  color: var(--text);
+  font-size: 13px;
+}
+.pz-hint {
+  flex-basis: 100%;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.pz-value {
+  color: var(--text-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* deslizador: el texto arriba y la barra a todo el ancho debajo */
+.pz-ctl-slider {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+/* interruptor y lista: el control se queda a la derecha y el texto (con su
+   ayuda) se parte en varias líneas si hace falta */
+.pz-ctl-switch .pz-text,
+.pz-ctl-select .pz-text {
+  flex: 1 1 0;
+}
+.pz-ctl-switch,
+.pz-ctl-select {
+  flex-wrap: nowrap;
+}
+/* filas apiladas: el texto ocupa solo su alto */
+.pz-ctl-slider .pz-text,
+.pz-ctl-cards .pz-text {
+  flex: none;
+}
+.pz-ctl-slider input[type="range"] {
+  width: 100%;
+}
+/* casilla con aspecto de interruptor (el mismo estilo que Ajustes) */
+.pz-switch-box {
+  flex: none;
+}
+.pz-seg {
+  flex: none;
+  margin-left: auto;
+}
+.pz-ctl-select .sel-btn,
+.pz-ctl-select select {
+  min-width: 96px;
+}
+.pz-seg button {
+  width: auto;
+  padding: 0 10px;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pz-seg button[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+/* «Reproduciendo»: dos tarjetas con su miniatura */
+.pz-ctl-cards {
+  flex-direction: column;
+  align-items: stretch;
+}
+.pz-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.pz-card {
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease;
+}
+.pz-card:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+.pz-card[aria-checked="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.pz-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.pz-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 52px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.35);
+}
+/* Escenario: carátula centrada y la pastilla vertical a su derecha */
+.pz-thumb-stage::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: calc(50% - 16px);
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  background: var(--silver-dim);
+}
+.pz-thumb-stage::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: calc(50% + 16px);
+  width: 5px;
+  height: 22px;
+  border-radius: 3px;
+  background: var(--accent-line);
+}
+/* Clásica: carátula arriba y la lista de «Siguientes» debajo */
+.pz-thumb-classic::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: calc(50% - 11px);
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: var(--silver-dim);
+}
+.pz-thumb-classic::after {
+  content: "";
+  position: absolute;
+  bottom: 7px;
+  left: 18%;
+  width: 64%;
+  height: 12px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(to bottom, var(--border-hi) 0 2px, transparent 2px 5px);
+}
+
+/* ---------------------------------------------------------------- Sprint 5, T5: destello de bordes
+   Cuatro franjas fijas con su degradado ya pintado: plata mezclada con el
+   color de la canción (en pausa la paleta es plata: plata pura). edgeflash.js
+   solo cambia su opacidad, así que la tarjeta gráfica lo compone sin repintar
+   nada. No recibe clics y no existe fuera de Simple ni en mini. */
+#edgeflash {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  --ef: color-mix(in srgb, var(--silver) 62%, var(--accent));
+}
+#edgeflash i {
+  position: absolute;
+  opacity: 0;
+  will-change: opacity;
+}
+#edgeflash .ef-top {
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 80px;
+  background: linear-gradient(to bottom, var(--ef), transparent);
+}
+#edgeflash .ef-bottom {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 120px;
+  background: linear-gradient(to top, var(--ef), transparent);
+}
+#edgeflash .ef-left {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 90px;
+  background: linear-gradient(to right, var(--ef), transparent);
+}
+#edgeflash .ef-right {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 90px;
+  background: linear-gradient(to left, var(--ef), transparent);
+}
+body:not([data-mode="simple"]) #edgeflash,
+body.mini #edgeflash {
+  display: none;
 }

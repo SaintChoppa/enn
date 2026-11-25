@@ -50,7 +50,7 @@ Por proceso (Sprint 4): el de la GPU pasa de 157 a 171–176 MB y se queda ahí;
 ## Fallos encontrados y arreglados en el cierre
 
 - **← → en el selector Simple/Studio también cambiaban de canción** (venía de antes). El atajo global de las flechas no miraba si un control ya había usado la tecla; con nada cargado, arrancaba la radio. Ahora un control que usa la tecla la consume (vale también para el selector de vista de la biblioteca, el de formatos y el tirador del panel).
-- **Con crossfade, la canción nueva no contaba como empezada** (tarjeta del tablero que venía del [[Pruebas - Sprint 3|Sprint 3]]). Cuando el motor encadena con crossfade, la cola avanzaba pero no se apuntaban el final de la anterior ni el inicio de la nueva en las escuchas, ni el historial, ni se reiniciaba la tarjeta de recomendación ni se pedía la siguiente a la radio. Ahora se hace lo mismo que en un final normal (`crossfadeStarted` en `app.js`). **No se pudo ver en marcha**: con la salida exclusiva activa, el motor cebó la siguiente pero no llegó a encadenarla (al terminar, la interfaz la volvió a lanzar desde el principio), así que este camino no llegó a ejecutarse. Ver «Pendiente».
+- **Con crossfade, la canción nueva no contaba como empezada** (tarjeta del tablero que venía del [[Pruebas - Sprint 3|Sprint 3]]). Cuando el motor encadena con crossfade, la cola avanzaba pero no se apuntaban el final de la anterior ni el inicio de la nueva en las escuchas, ni el historial, ni se reiniciaba la tarjeta de recomendación ni se pedía la siguiente a la radio. Ahora se hace lo mismo que en un final normal (`crossfadeStarted` en `app.js`). **No se pudo ver en marcha**: en la prueba el Fade se subió a mitad de canción, y en ese caso el motor no encadena (ver «Pendiente»), así que este camino no llegó a ejecutarse.
 
 ## No se pudo comprobar
 
@@ -62,7 +62,7 @@ Por proceso (Sprint 4): el de la GPU pasa de 157 a 171–176 MB y se queda ahí;
 | Tema | Por qué | A dónde |
 |---|---|---|
 | Revisión a mano del movimiento | Requisito del diseño: el propietario en su monitor, y al día siguiente | Propietario |
-| Crossfade con salida exclusiva no encadena | El motor recibe la pista cebada (`ENGINE prime cmd`) pero al acabar la canción no la toma; la interfaz la vuelve a empezar. Con la salida compartida hay una prueba (`crossfade_promotes_primed`) que sí pasa | Motor (Rust), tarea aparte |
+| Crossfade tras cambiar el Fade a mitad de canción | Cada pista guarda el Fade que había al cargarse; la interfaz ceba la siguiente con el valor nuevo, pero el motor no abre la ventana de crossfade, se para al final y la interfaz la vuelve a empezar desde 0. Al principio se sospechó de la salida exclusiva; no tiene que ver | [#7](https://github.com/SaintChoppa/enn/issues/7), asignada a Zaphkl con prioridad alta |
 | Tarea larga en la primera entrada a Studio | 71–93 ms una vez por sesión: la captura de la transición coincide con la primera vez que se pinta Studio (con el teclado, sin transición, no pasa) | Sprint de rendimiento |
 | Memoria tras mucho cambio de modo | +20–30 MB más que antes en cachés nativas del navegador | Sprint de ahorro |
 | Visualizador quieto donde aún no llegó la ola | Hasta 1 s; darle grupo propio lo pinta encima de la interfaz | Sprint 6 (video) |

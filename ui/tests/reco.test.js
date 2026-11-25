@@ -62,3 +62,21 @@ test("tres descartes seguidos → sale la mitad de las veces; aceptar lo restabl
   for (let i = 0; i < 4; i++) if (g.decide({ ...base, key: `z${i}`, plays: 1 }) === "show") after++;
   assert.equal(after, 4);
 });
+
+// ---------------------------------------------------------------- Sprint 5, T4: frecuencia
+test("frecuencia: nunca, 1.ª y cada 3.ª (la de siempre) o en cada escucha", () => {
+  const nunca = createRecoGate();
+  nunca.setFrequency("nunca");
+  assert.equal(nunca.decide({ ...base, key: "a", plays: 1 }), "no");
+
+  const normal = createRecoGate();
+  normal.setFrequency("normal");
+  assert.equal(normal.decide({ ...base, key: "b", plays: 2 }), "no");
+  assert.equal(normal.decide({ ...base, key: "c", plays: 3 }), "show");
+
+  const siempre = createRecoGate();
+  siempre.setFrequency("siempre");
+  assert.equal(siempre.decide({ ...base, key: "d", plays: 2 }), "show");
+  assert.equal(siempre.decide({ ...base, key: "d", plays: 2 }), "no", "una vez por canción y sesión");
+  assert.equal(siempre.decide({ ...base, key: "e", plays: 7, durS: 25 }), "no", "las cortas siguen fuera");
+});

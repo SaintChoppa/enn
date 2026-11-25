@@ -106,9 +106,20 @@ export class VizFeed {
     this.cen = 0;
     this.hist = [];
     this.onsets = [];
+    // Sprint 5, T5: el destello de bordes escucha los ataques sin quitárselos
+    // al visualizador (get_viz_frame da los ataques desde la llamada anterior:
+    // dos que pidieran por su cuenta se los repartirían)
+    this.listeners = new Set();
+    this.lastReq = -Infinity;
+  }
+  /// `fn(onsets, la)` con cada tanda de ataques nuevos. Devuelve cómo quitarlo.
+  onOnsets(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
   }
   /// Pide un frame (como mucho uno en vuelo: si Rust tarda, no se apilan).
   request() {
+    this.lastReq = clock();
     if (this.inflight || !this.invoke) return;
     this.inflight = true;
     this.invoke("get_viz_frame")
@@ -123,7 +134,15 @@ export class VizFeed {
     if (!(f.dt > 0)) return; // nada nuevo: en pausa
     this.raw = [f.n[0], f.n[1], f.n[2], f.tone, f.conf];
     this.cen = f.cen;
-    for (const o of f.on || []) this.onsets.push({ b: o[0], s: o[1], n: o[2], t });
+    const nuevos = (f.on || []).map((o) => ({ b: o[0], s: o[1], n: o[2], t }));
+    this.onsets.push(...nuevos);
+    if (nuevos.length) {
+      for (const fn of this.listeners) {
+        try {
+          fn(nuevos, this.la);
+        } catch {}
+      }
+    }
     this.hist.push({ t, v: this.raw.slice(), c: f.cen });
     if (this.hist.length > 120) this.hist.splice(0, this.hist.length - 120);
   }

@@ -130,6 +130,15 @@
       case "list_devices": return ["Altavoces Hi-Fi (Salida óptica directa)"];
       case "settings_get":
         return { volume: 0.8, balance: 0, bands: Array(10).fill(0), bass: 0, treble: 0, fade_secs: 6, rg_norm: true, rg_album: false, param_eq: [], exclusive: false };
+      // Sprint 5, T1: «prefs.json» del motor, simulado en otra clave para que
+      // sobreviva a recargar (como el archivo real entre sesiones)
+      case "prefs_get": {
+        try { return JSON.parse(localStorage.getItem("mock.prefsJson") || "{}"); } catch { return {}; }
+      }
+      case "prefs_set": {
+        try { localStorage.setItem("mock.prefsJson", JSON.stringify(args?.prefs ?? {})); } catch {}
+        return null;
+      }
       case "playlist_list": return [];
       case "download_list": return [];
       case "get_download_dir": return "C:/Music/Descargas";

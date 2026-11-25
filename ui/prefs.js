@@ -2,8 +2,14 @@
 // migración desde las claves sueltas de localStorage (`enn.*`).
 //
 // Módulo puro: sin DOM ni `window` en el nivel superior, importable en Node
-// (las pruebas viven en ui/tests/prefs.test.js). La integración con app.js y
-// con el backend de Rust la hace otra tarea; aquí solo hay lógica.
+// (las pruebas viven en ui/tests/prefs.test.js).
+//
+// Sprint 5, T1: dónde vive cada cosa.
+//   - El motor (`prefs_get` / `prefs_set` → `prefs.json`) es la verdad.
+//   - `cache` es una copia síncrona (una clave de localStorage en la app): con
+//     `loadSync()` las preferencias están listas antes del primer pintado, sin
+//     esperar al motor; `load()` trae después las del motor, que ganan.
+//   - Las claves antiguas `enn.*` solo se leen la primera vez, para migrarlas.
 
 /// Convierte el JSON antiguo `enn.modes` ({ r: 0|1|2 }) en el valor de `repeat.mode`.
 function legacyJson(campo) {
@@ -19,9 +25,33 @@ function legacyJson(campo) {
 
 const MODOS = ["simple", "studio"];
 
+/// `enn.viz` (JSON del visualizador) → tipo de fondo: apagado es «ninguno».
+function vizKind(raw) {
+  try {
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== "object") return undefined;
+    if (o.enabled === false) return "ninguno";
+    return o.version;
+  } catch {
+    return undefined;
+  }
+}
+
 /// Esquema de las preferencias. `legacy` = clave antigua de localStorage;
 /// `fromLegacy(raw)` adapta formatos antiguos que no son el valor directo.
 /// Los valores por defecto salen de ui/app.js (Sprint 1, T2).
+///
+/// Sprint 5, T2: una entrada con `panel` sale en el panel de personalización,
+/// que se construye solo a partir de aquí (ui/personalize.js):
+///   panel.group    sección: color, estilo, fondo, efectos, radio, reco
+///   panel.label    nombre visible
+///   panel.labels   nombre de cada opción de una elección { valor: nombre }
+///   panel.control  opcional: "cards", "select"… (si no, sale del tipo)
+///   panel.unit     opcional: unidad de un deslizador ("%", "px")
+///   panel.hint     opcional: una línea de ayuda
+///   panel.order    opcional: puesto dentro de su sección (si no, el del esquema)
+///   experimental   la opción va a «Próximamente»
+/// Añadir una opción al panel es añadir aquí su entrada (y su efecto).
 export const PREFS_SCHEMA = [
   { id: "shell.mode", type: "choice", default: "simple", options: MODOS, section: "shell", since: "0.1", legacy: "enn.mode" },
   { id: "shell.startMode", type: "choice", default: "last", options: ["last", ...MODOS], section: "shell", since: "0.1", legacy: "enn.startMode" },
@@ -35,8 +65,10 @@ export const PREFS_SCHEMA = [
   { id: "library.width", type: "number", default: 320, section: "library", since: "0.1", legacy: "enn.libW" },
   { id: "library.collapsed", type: "toggle", default: false, section: "library", since: "0.1", legacy: "enn.libCollapsed" },
   { id: "queue.width", type: "number", default: 330, section: "queue", since: "0.1", legacy: "enn.qw" },
-  { id: "nowplaying.view", type: "choice", default: "stage", options: ["stage", "classic"], section: "nowplaying", since: "0.1", legacy: "enn.npView" },
-  { id: "idle.ms", type: "choice", default: 3000, options: [0, 3000, 5000, 10000], section: "idle", since: "0.1", legacy: "enn.idleMs" },
+  { id: "nowplaying.view", type: "choice", default: "stage", options: ["stage", "classic"], section: "nowplaying", since: "0.1", legacy: "enn.npView",
+    panel: { group: "estilo", label: "Reproduciendo", control: "cards", labels: { stage: "Escenario", classic: "Clásica" } } },
+  { id: "idle.ms", type: "choice", default: 3000, options: [0, 3000, 5000, 10000], section: "idle", since: "0.1", legacy: "enn.idleMs",
+    panel: { group: "efectos", order: 50, label: "Ocultar controles", hint: "En Simple, tras ese tiempo sin tocar nada", labels: { 0: "Nunca", 3000: "3 s", 5000: "5 s", 10000: "10 s" } } },
   { id: "eq.open", type: "toggle", default: false, section: "eq", since: "0.1", legacy: "enn.eqOpen" },
   // ojo: en app.js el panel paramétrico arranca ABIERTO (solo "0" lo cierra)
   { id: "eq.paramOpen", type: "toggle", default: true, section: "eq", since: "0.1", legacy: "enn.eqParam" },
@@ -44,9 +76,44 @@ export const PREFS_SCHEMA = [
   { id: "radio.on", type: "toggle", default: false, section: "radio", since: "0.1", legacy: "enn.radio" },
   { id: "repeat.mode", type: "choice", default: 0, options: [0, 1, 2], section: "repeat", since: "0.1", legacy: "enn.modes", fromLegacy: legacyJson("r") },
   { id: "downloads.format", type: "choice", default: "m4a", options: ["m4a", "mp3", "flac"], section: "downloads", since: "0.1", legacy: "enn.dlFmt" },
-  { id: "motion.level", type: "choice", default: "completas", options: ["completas", "suaves", "minimas"], section: "motion", since: "0.2", legacy: "enn.motionLevel" },
+  { id: "motion.level", type: "choice", default: "completas", options: ["completas", "suaves", "minimas"], section: "motion", since: "0.2", legacy: "enn.motionLevel",
+    panel: { group: "efectos", order: 30, label: "Animaciones", labels: { completas: "Completas", suaves: "Suaves", minimas: "Mínimas" } } },
   // Sprint 4: cuánto rebota la app (por defecto «suave», elegido en el laboratorio)
-  { id: "motion.feel", type: "choice", default: "suave", options: ["suave", "medio", "elastico"], section: "motion", since: "0.2", legacy: "enn.motionFeel" },
+  { id: "motion.feel", type: "choice", default: "suave", options: ["suave", "medio", "elastico"], section: "motion", since: "0.2", legacy: "enn.motionFeel",
+    panel: { group: "efectos", order: 40, label: "Rebote", labels: { suave: "Suave", medio: "Medio", elastico: "Elástico" } } },
+
+  // ---------------------------------------------------------------- Sprint 5: panel de personalización
+  // Color
+  { id: "color.intensity", type: "slider", default: 100, min: 0, max: 100, step: 5, section: "color", since: "0.2",
+    panel: { group: "color", label: "Intensidad del color", unit: "%", hint: "Cuánto tiñe el color de la canción la interfaz" } },
+  { id: "color.follow", type: "toggle", default: true, section: "color", since: "0.2",
+    panel: { group: "color", label: "Seguir el color de la canción", hint: "Si se apaga, siempre plata" } },
+  { id: "color.waves", type: "choice", default: "ola", options: ["ola", "fundido"], section: "color", since: "0.2",
+    panel: { group: "color", label: "Al cambiar de canción", labels: { ola: "Ola", fundido: "Solo fundido" } } },
+  // Fondo (el video llega en el Sprint 6)
+  { id: "background.kind", type: "choice", default: "traza", options: ["traza", "cinta", "ninguno"], section: "background", since: "0.2", legacy: "enn.viz", fromLegacy: vizKind,
+    panel: { group: "fondo", label: "Fondo", labels: { traza: "Traza", cinta: "Cinta", ninguno: "Ninguno" } } },
+  { id: "background.intensity", type: "slider", default: 100, min: 0, max: 100, step: 5, section: "background", since: "0.2",
+    panel: { group: "fondo", label: "Intensidad del fondo", unit: "%" } },
+  { id: "background.blur", type: "slider", default: 8, min: 0, max: 24, step: 1, section: "background", since: "0.2", legacy: "enn.viz", fromLegacy: legacyJson("blur"),
+    panel: { group: "fondo", label: "Desenfoque", unit: "px", hint: "Solo en Simple" } },
+  // Efectos: destello de bordes (encendido al 40 %, con limitador; Sprint 5, T5)
+  { id: "edge.on", type: "toggle", default: true, section: "edge", since: "0.2",
+    panel: { group: "efectos", order: 10, label: "Destello de bordes", hint: "Los bordes se encienden con los golpes de la música. Como mucho 3 veces por segundo" } },
+  { id: "edge.intensity", type: "slider", default: 40, min: 0, max: 100, step: 5, section: "edge", since: "0.2",
+    panel: { group: "efectos", order: 20, label: "Intensidad del destello", unit: "%" } },
+  // el aviso de la primera vez que destella (no sale en el panel)
+  { id: "edge.noticeSeen", type: "toggle", default: false, section: "edge", since: "0.2" },
+  // Radio: el afinador del Sprint 3 (antes, JSON en `enn.radioTuner`)
+  { id: "radio.variety", type: "choice", default: 1, options: [0, 1, 2], section: "radioTuner", since: "0.2", legacy: "enn.radioTuner", fromLegacy: legacyJson("variety"),
+    panel: { group: "radio", label: "Variedad de artistas", labels: { 0: "Baja", 1: "Media", 2: "Alta" } } },
+  { id: "radio.selection", type: "choice", default: 0, options: [-1, 0, 1], section: "radioTuner", since: "0.2", legacy: "enn.radioTuner", fromLegacy: legacyJson("selection"),
+    panel: { group: "radio", label: "Selección", labels: { "-1": "Familiar", 0: "Mezcla", 1: "Descubrir" } } },
+  { id: "radio.coherence", type: "choice", default: 0, options: [-1, 0, 1], section: "radioTuner", since: "0.2", legacy: "enn.radioTuner", fromLegacy: legacyJson("coherence"),
+    panel: { group: "radio", label: "Coherencia", labels: { "-1": "Estricta", 0: "Media", 1: "Aventurera" } } },
+  // Recomendaciones (antes, la casilla `enn.recoOff`)
+  { id: "reco.frequency", type: "choice", default: "normal", options: ["nunca", "normal", "siempre"], section: "reco", since: "0.2", legacy: "enn.recoOff", fromLegacy: (raw) => (raw === "1" ? "nunca" : "normal"),
+    panel: { group: "reco", label: "Tarjeta de recomendaciones", labels: { nunca: "Nunca", normal: "1.ª escucha y cada 3.ª", siempre: "Siempre" } } },
 ];
 
 const NO_VALIDO = Symbol("no-valido");
@@ -91,13 +158,75 @@ function normalizar(entrada, raw) {
   }
 }
 
-export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backend = null, saveDelayMs = 400 } = {}) {
+export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backend = null, cache = null, saveDelayMs = 400 } = {}) {
   const entradas = new Map(schema.map((e) => [e.id, e]));
   const valores = new Map(schema.map((e) => [e.id, e.default]));
   const oyentes = new Map(); // id o "*" -> Set<fn>
   let extras = {}; // claves desconocidas del backend (de una versión futura)
   let timer = null;
   let pendiente = false;
+  let hidratado = false; // loadSync() ya puso valores: load() debe avisar de lo que cambie
+  // de dónde salió el arranque síncrono: "cache", "legacy" o "none" (nada en
+  // el almacén local: primera vez o almacén de WebView borrado)
+  let fuente = null;
+  // Revisión: sube con cada cambio y viaja con la copia y con el motor. Si se
+  // cierra Enn antes de que llegue el guardado al motor, la copia queda más
+  // nueva y al volver a abrir gana ella (si no, el motor la pisaría).
+  let rev = 0;
+  const REV = "_rev";
+  const conRev = () => ({ ...extras, ...Object.fromEntries(valores), [REV]: rev });
+
+  /// Copia síncrona: se escribe en cada cambio (unas decenas de claves).
+  function escribirCopia() {
+    if (!cache) return;
+    try {
+      cache.set(JSON.stringify(conRev()));
+    } catch {
+      // copia bloqueada: el motor sigue siendo la verdad
+    }
+  }
+  function leerCopia() {
+    if (!cache) return null;
+    try {
+      const o = JSON.parse(cache.get() ?? "null");
+      return o && typeof o === "object" && !Array.isArray(o) ? o : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /// Valores de un objeto guardado (copia o motor), validados; lo que no es
+  /// del esquema va a `extras`.
+  function desdeObjeto(o) {
+    const out = new Map();
+    for (const [k, v] of Object.entries(o)) {
+      if (k === REV) continue;
+      const e = entradas.get(k);
+      if (!e) {
+        extras[k] = v;
+        continue;
+      }
+      const n = normalizar(e, v);
+      out.set(k, n === NO_VALIDO ? e.default : n);
+    }
+    return out;
+  }
+
+  /// Lo antiguo (`enn.*`), clave a clave. Devuelve los ids migrados. Con
+  /// `solo`, únicamente esas entradas (las que le faltan a una copia antigua).
+  function desdeAntiguo(solo = null) {
+    const migrated = [];
+    for (const e of entradas.values()) {
+      if (!e.legacy || (solo && !solo.has(e.id))) continue;
+      const bruto = leerAntiguo(e.legacy);
+      if (bruto === null || bruto === undefined) continue;
+      const v = normalizar(e, e.fromLegacy ? e.fromLegacy(bruto) : bruto);
+      if (v === NO_VALIDO) continue;
+      valores.set(e.id, v);
+      migrated.push(e.id);
+    }
+    return migrated;
+  }
 
   function leerAntiguo(clave) {
     if (!legacyStorage) return null;
@@ -125,7 +254,7 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
     pendiente = false;
     if (!backend) return;
     try {
-      await backend.save({ ...extras, ...Object.fromEntries(valores) });
+      await backend.save(conRev());
     } catch {
       // un fallo al guardar no rompe nada: se reintenta con el siguiente cambio
     }
@@ -142,9 +271,34 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
   function cambiar(id, valor) {
     if (Object.is(valores.get(id), valor)) return false;
     valores.set(id, valor);
+    rev = Math.max(rev + 1, Date.now());
+    escribirCopia();
     avisar(id, valor);
     programarGuardado();
     return true;
+  }
+
+  /// Arranque síncrono (antes del primer pintado): la copia; si no hay, lo
+  /// antiguo, que queda copiado. No toca el motor.
+  function loadSync() {
+    hidratado = true;
+    const copia = leerCopia();
+    if (copia) {
+      extras = {};
+      rev = Number(copia[REV]) || 0;
+      for (const [k, v] of desdeObjeto(copia)) valores.set(k, v);
+      fuente = "cache";
+      // una copia de una versión anterior no tiene las preferencias nuevas:
+      // esas sí se migran de las claves antiguas (p. ej. `enn.recoOff`)
+      const faltan = new Set([...entradas.keys()].filter((id) => !Object.hasOwn(copia, id)));
+      const migrated = faltan.size ? desdeAntiguo(faltan) : [];
+      if (migrated.length) escribirCopia();
+      return { source: fuente, migrated };
+    }
+    const migrated = desdeAntiguo();
+    escribirCopia();
+    fuente = migrated.length ? "legacy" : "none";
+    return { source: fuente, migrated };
   }
 
   async function load() {
@@ -156,8 +310,40 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
     }
     if (!guardado || typeof guardado !== "object" || Array.isArray(guardado)) guardado = {};
 
+    if (hidratado) {
+      // ya hay valores (copia o antiguo): lo del motor gana clave a clave y se
+      // avisa de lo que cambie; si el motor está vacío (primera vez con esta
+      // versión), se le pasa todo lo que hay
+      if (!Object.keys(guardado).length) {
+        programarGuardado();
+        return { migrated: [], changed: [] };
+      }
+      const revMotor = Number(guardado[REV]) || 0;
+      // la copia es más nueva (se cerró antes de guardar): gana y se le pasa.
+      // Sin almacén local («none») no hay copia que valga: lo escrito hasta
+      // ahora son los valores por defecto del arranque, y el motor gana.
+      if (fuente !== "none" && rev > revMotor) {
+        programarGuardado();
+        return { migrated: [], changed: [] };
+      }
+      rev = Math.max(rev, revMotor);
+      const delMotor = desdeObjeto(guardado);
+      const changed = [];
+      for (const [k, v] of delMotor) {
+        if (Object.is(valores.get(k), v)) continue;
+        valores.set(k, v);
+        changed.push(k);
+        avisar(k, v);
+      }
+      escribirCopia();
+      // una preferencia nueva (o de una versión anterior sin ella) se guarda
+      if ([...entradas.keys()].some((id) => !Object.hasOwn(guardado, id))) programarGuardado();
+      return { migrated: [], changed };
+    }
+
     extras = {};
-    for (const [k, v] of Object.entries(guardado)) if (!entradas.has(k)) extras[k] = v;
+    rev = Number(guardado[REV]) || 0;
+    for (const [k, v] of Object.entries(guardado)) if (!entradas.has(k) && k !== REV) extras[k] = v;
 
     const migrated = [];
     for (const e of entradas.values()) {
@@ -217,5 +403,5 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
     if (pendiente) await guardar();
   }
 
-  return { load, get, set, reset, all, on, flush };
+  return { loadSync, load, get, set, reset, all, on, flush };
 }

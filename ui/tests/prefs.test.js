@@ -329,3 +329,192 @@ test("legacyStorage que lanza: se trata como vacío", async () => {
   assert.deepEqual(r, { migrated: [] });
   assert.equal(p.get("shell.mode"), "simple");
 });
+
+// ---------------------------------------------------------------- Sprint 5, T1: copia síncrona
+
+/// Copia síncrona simulada (en la app, una clave de localStorage).
+function fakeCache(raw = null) {
+  const c = {
+    raw,
+    writes: 0,
+    get: () => c.raw,
+    set: (s) => {
+      c.raw = s;
+      c.writes++;
+    },
+  };
+  return c;
+}
+
+test("loadSync lee la copia sin esperar a nadie y conserva lo desconocido", () => {
+  const cache = fakeCache(JSON.stringify({ "shell.mode": "studio", "idle.ms": 10000, "library.layout": "zzz", "futuro.x": [1] }));
+  const p = createPrefs({ cache, legacyStorage: fakeLegacy({ "enn.mode": "simple" }) });
+  const r = p.loadSync();
+  assert.equal(r.source, "cache");
+  assert.equal(p.get("shell.mode"), "studio"); // la copia gana a lo antiguo
+  assert.equal(p.get("idle.ms"), 10000);
+  assert.equal(p.get("library.layout"), "rows"); // basura -> defecto
+});
+
+test("loadSync sin copia migra lo antiguo y deja la copia escrita", () => {
+  const cache = fakeCache(null);
+  const p = createPrefs({ cache, legacyStorage: fakeLegacy({ "enn.radio": "1", "enn.idleMs": "5000" }) });
+  const r = p.loadSync();
+  assert.equal(r.source, "legacy");
+  assert.ok(r.migrated.includes("radio.on"));
+  assert.equal(p.get("radio.on"), true);
+  const copia = JSON.parse(cache.raw);
+  assert.equal(copia["radio.on"], true);
+  assert.equal(copia["idle.ms"], 5000);
+});
+
+test("copia rota o que lanza: como si no hubiera", () => {
+  for (const cache of [fakeCache("{roto"), fakeCache("[1,2]"), { get() { throw new Error("x"); }, set() { throw new Error("y"); } }]) {
+    const p = createPrefs({ cache, legacyStorage: fakeLegacy({ "enn.radio": "1" }) });
+    const r = p.loadSync();
+    assert.equal(r.source, "legacy");
+    assert.equal(p.get("radio.on"), true);
+    assert.equal(p.set("eq.open", true), true); // escribir tampoco rompe
+  }
+});
+
+test("load tras loadSync: lo del motor gana y avisa de lo que cambió", async () => {
+  const cache = fakeCache(JSON.stringify({ "shell.mode": "studio", "idle.ms": 5000 }));
+  const backend = fakeBackend({ "shell.mode": "simple", "idle.ms": 5000, "futuro.y": 1 });
+  const p = createPrefs({ cache, backend });
+  p.loadSync();
+  const vistos = [];
+  p.on("*", (v, id) => vistos.push([id, v]));
+  await p.load();
+  assert.equal(p.get("shell.mode"), "simple");
+  assert.deepEqual(vistos, [["shell.mode", "simple"]]); // idle.ms no cambió: sin aviso
+  assert.equal(JSON.parse(cache.raw)["shell.mode"], "simple", "la copia se pone al día");
+});
+
+test("motor vacío tras loadSync (primera vez con esta versión): se le pasa la copia", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = fakeCache(JSON.stringify({ "shell.mode": "studio", "futuro.z": true }));
+  const backend = fakeBackend({});
+  const p = createPrefs({ cache, backend });
+  p.loadSync();
+  await p.load();
+  assert.equal(p.get("shell.mode"), "studio", "no se pisa con los valores por defecto");
+  mock.timers.tick(400);
+  await Promise.resolve();
+  assert.equal(backend.saves.length, 1);
+  assert.equal(backend.saves[0]["shell.mode"], "studio");
+  assert.equal(backend.saves[0]["futuro.z"], true);
+});
+
+test("set escribe la copia en el acto y el motor con retraso", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = fakeCache(null);
+  const backend = fakeBackend({});
+  const p = createPrefs({ cache, backend });
+  p.loadSync();
+  await p.load();
+  const antes = cache.writes;
+  p.set("library.width", 410);
+  assert.equal(cache.writes, antes + 1);
+  assert.equal(JSON.parse(cache.raw)["library.width"], 410);
+  assert.equal(backend.saves.length, 0);
+  mock.timers.tick(400);
+  await Promise.resolve();
+  assert.equal(backend.saves.length, 1);
+  assert.equal(backend.saves[0]["library.width"], 410);
+});
+
+test("load tras loadSync: si al motor le falta una clave del esquema, se le guarda", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = fakeCache(JSON.stringify({ "shell.mode": "studio", "idle.ms": 5000 }));
+  const backend = fakeBackend({ "shell.mode": "studio" }); // de una versión sin idle.ms
+  const p = createPrefs({ cache, backend });
+  p.loadSync();
+  await p.load();
+  assert.equal(p.get("idle.ms"), 5000);
+  mock.timers.tick(400);
+  await Promise.resolve();
+  assert.equal(backend.saves.length, 1);
+  assert.equal(backend.saves[0]["idle.ms"], 5000);
+});
+
+test("la copia más nueva que el motor (se cerró antes de guardar) gana y se le pasa", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = fakeCache(JSON.stringify({ _rev: 200, "shell.mode": "studio" }));
+  const backend = fakeBackend({ _rev: 100, "shell.mode": "simple" });
+  const p = createPrefs({ cache, backend });
+  p.loadSync();
+  await p.load();
+  assert.equal(p.get("shell.mode"), "studio");
+  mock.timers.tick(400);
+  await Promise.resolve();
+  assert.equal(backend.saves.length, 1);
+  assert.equal(backend.saves[0]["shell.mode"], "studio");
+  assert.equal(backend.saves[0]._rev, 200);
+});
+
+test("cada cambio sube la revisión de la copia y del motor; _rev no es una preferencia", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = fakeCache(JSON.stringify({ _rev: 5 }));
+  const backend = fakeBackend({ _rev: 5 });
+  const p = createPrefs({ cache, backend });
+  p.loadSync();
+  await p.load();
+  p.set("radio.on", true);
+  const rev = JSON.parse(cache.raw)._rev;
+  assert.ok(rev > 5, `rev ${rev}`);
+  mock.timers.tick(400);
+  await Promise.resolve();
+  assert.equal(backend.saves[0]._rev, rev);
+  assert.equal(p.get("_rev"), undefined);
+  assert.ok(!("_rev" in p.all()));
+});
+
+test("sin copia ni nada antiguo (almacén borrado): el motor gana aunque se haya escrito antes", async () => {
+  const cache = fakeCache(null);
+  const backend = fakeBackend({ _rev: 100, "shell.mode": "studio", "idle.ms": 10000 });
+  const p = createPrefs({ cache, backend });
+  assert.equal(p.loadSync().source, "none");
+  p.set("shell.mode", "simple"); // el arranque guarda sus valores por defecto antes de que llegue el motor
+  const r = await p.load();
+  assert.equal(p.get("shell.mode"), "studio");
+  assert.equal(p.get("idle.ms"), 10000);
+  assert.deepEqual(r.changed.sort(), ["idle.ms", "shell.mode"]);
+  assert.equal(JSON.parse(cache.raw)["shell.mode"], "studio", "la copia queda como el motor");
+});
+
+// ---------------------------------------------------------------- Sprint 5, T2: opciones del panel
+
+test("migración: recomendaciones apagadas, afinador y visualizador antiguos", async () => {
+  const p = createPrefs({
+    legacyStorage: fakeLegacy({
+      "enn.recoOff": "1",
+      "enn.radioTuner": '{"variety":2,"selection":-1,"coherence":1}',
+      "enn.viz": '{"enabled":true,"version":"cinta","blur":12}',
+    }),
+  });
+  await p.load();
+  assert.equal(p.get("reco.frequency"), "nunca");
+  assert.equal(p.get("radio.variety"), 2);
+  assert.equal(p.get("radio.selection"), -1);
+  assert.equal(p.get("radio.coherence"), 1);
+  assert.equal(p.get("background.kind"), "cinta");
+  assert.equal(p.get("background.blur"), 12);
+});
+
+test("migración: visualizador apagado → fondo «ninguno»; recomendaciones encendidas → normal", async () => {
+  const p = createPrefs({ legacyStorage: fakeLegacy({ "enn.viz": '{"enabled":false,"version":"traza"}', "enn.recoOff": "0" }) });
+  await p.load();
+  assert.equal(p.get("background.kind"), "ninguno");
+  assert.equal(p.get("reco.frequency"), "normal");
+});
+
+test("copia de una versión anterior sin las claves nuevas: esas sí se migran de lo antiguo", () => {
+  const cache = fakeCache(JSON.stringify({ _rev: 7, "shell.mode": "studio" }));
+  const p = createPrefs({ cache, legacyStorage: fakeLegacy({ "enn.recoOff": "1", "enn.mode": "simple" }) });
+  const r = p.loadSync();
+  assert.equal(p.get("shell.mode"), "studio", "lo que ya estaba en la copia no se toca");
+  assert.equal(p.get("reco.frequency"), "nunca");
+  assert.deepEqual(r.migrated, ["reco.frequency"]);
+  assert.equal(JSON.parse(cache.raw)["reco.frequency"], "nunca");
+});

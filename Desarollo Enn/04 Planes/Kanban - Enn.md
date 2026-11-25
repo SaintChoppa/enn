@@ -10,6 +10,7 @@ tags: [enn, kanban, seguimiento]
 
 ## Por hacer
 
+- [ ] Beta 0.2 · Sprint 5: revisión a mano por el propietario (cada opción del panel en vivo; el destello con una canción densa, una suave y una con mucho grave) ([[Pruebas - Sprint 5]])
 - [ ] Beta 0.2 · Memoria: ~490 MB (objetivo 200 MB). Aplazado por el propietario (2026-11-21): «primero hagamos y luego pensamos en ahorrar» ([[Pruebas - Sprint 1]], issue #1)
 - [ ] Beta 0.2 · Medir CPU con la ventana cerrada a la bandeja de verdad y CPU sonando en Simple
 - [ ] Beta 0.2 · Vista previa en frío tarda 4–6 s (objetivo < 4 s): ¿resolver más resultados de antemano? Pregunta al propietario ([[Pruebas - Sprint 2]])
@@ -18,10 +19,9 @@ tags: [enn, kanban, seguimiento]
 - [ ] Beta 0.2 · Radio: 30 minutos con la biblioteca real apuntando los saltos que chirrían (objetivo ≤ 1 de cada 15) ([[Pruebas - Sprint 3]])
 - [ ] Beta 0.2 · Etiquetas: «Pop latino» abarca casi todo el urbano en español (Deezer solo dice «Latin Music»). ¿Last.fm o reglas por artista? Pregunta al propietario
 - [ ] Beta 0.2 · Etiquetas: K-pop y títulos con mucho ruido sin etiquetas (10 de 111); limpiar más el título (Sprint 7)
-- [ ] Beta 0.2 · Motor: con la salida exclusiva, el crossfade no encadena la pista cebada (la interfaz la vuelve a empezar). La parte de la interfaz (contar la nueva como empezada) ya está, sin ver en marcha ([[Pruebas - Sprint 4]])
+- [ ] Beta 0.2 · Motor: si se cambia el Fade a mitad de canción, el crossfade no encadena y la siguiente vuelve a empezar desde 0 ([#7](https://github.com/SaintChoppa/enn/issues/7), **Zaphkl, prioridad alta**; pruebas que fallan en la rama `fix/7-crossfade-fade-a-mitad`). La parte de la interfaz (contar la nueva como empezada) ya está, sin ver en marcha ([[Pruebas - Sprint 4]])
 - [ ] Beta 0.2 · Sprint 4: revisión a mano del movimiento por el propietario (tacto en su monitor, a velocidad normal y a cámara lenta; y al día siguiente)
 - [ ] Beta 0.2 · Rendimiento: tarea de 71–93 ms en la primera entrada a Studio de cada sesión ([[Pruebas - Sprint 4]])
-- [ ] Beta 0.2 · Sprint 5 — Personalización: panel y destello de bordes ([[Sprint 5 - Personalización]])
 - [ ] Beta 0.2 · Sprint 6 — Video de fondo ([[Sprint 6 - Video de fondo]])
 - [ ] Beta 0.2 · Sprint 7 — Estabilizar, empaquetar y lanzar ([[Sprint 7 - Beta]])
 - [ ] Auditoría de interfaz 2026-11-13 · ALTA: cajón del ecualizador cerrado enfocable con Tab (posible causa del +12 dB) → `inert` ([[Auditoría de interfaz 2026-11-13]])
@@ -55,6 +55,7 @@ tags: [enn, kanban, seguimiento]
 ## Hecho
 
 **Complete**
+- [x] 2026-11-24 — **Beta 0.2 · Sprint 5 hecho** (falta la revisión a mano del propietario): preferencias en `prefs.json` con copia síncrona, panel «Personalizar» construido desde el esquema (botón con el logo, solo Simple), cada opción con su efecto, destello de bordes con limitador (≤ 3/s, sin coste medible) ([[Pruebas - Sprint 5]])
 - [x] 2026-11-21 — **Beta 0.2 · Sprint 4 hecho** (falta la revisión a mano del propietario): rebote «suave» configurable, movimiento en controles y listas, ola de color según la causa, Simple ↔ Studio con elementos compartidos y sin cuelgues (auditoría n.º 2), Mínimas sin desplazamientos; percentil 95 de 5–10 ms a 1366×768 ([[Pruebas - Sprint 4]])
 - [x] 2026-11-20 — Todo subido a GitHub (código y bóveda) y Zaphkl invitado como colaborador
 - [x] 2026-11-17 — **Beta 0.2 · Sprint 3 cerrado**: 91 % de la biblioteca con etiquetas reales, radio que sigue el hilo y lo explica, almacén de escuchas, tarjeta de recomendaciones ([[Pruebas - Sprint 3]])

@@ -20,10 +20,11 @@ const EASE = "cubic-bezier(0.65, 0, 0.35, 1)";
 const SLOW_FRAME_MS = 24;
 
 /// "skip" (mismo color), "plain" (fundido CSS, sin ola) o "wave".
-export function decide({ same, hidden, mini, busy, level, supported, degraded, sinceLast }) {
+export function decide({ same, hidden, mini, busy, off, level, supported, degraded, sinceLast }) {
   if (same) return "skip";
-  // `busy`: hay un cambio de modo en curso (modeswitch.js); una ola lo saltaría
-  if (!supported || degraded || hidden || mini || busy || level === "minimas") return "plain";
+  // `busy`: hay un cambio de modo en curso (modeswitch.js); una ola lo saltaría.
+  // `off`: Personalizar → Color → «Solo fundido» (Sprint 5)
+  if (!supported || degraded || hidden || mini || busy || off || level === "minimas") return "plain";
   if (sinceLast < QUICK_MS) return "plain";
   return "wave";
 }
@@ -73,8 +74,9 @@ export function waveRadius(x, y, w, h) {
 ///   report     opcional: tiempos por fotograma de las 5 primeras olas
 ///   initial    opcional: la paleta que ya hay en pantalla al empezar
 ///   busy()     opcional: ¿hay otra View Transition en curso (cambio de modo)?
+///   off()      opcional: ¿se pidió «solo fundido» en vez de ola?
 export function createWave(env) {
-  const { doc, apply, keyOf, now, context, mini, level, storage, report, initial, busy } = env;
+  const { doc, apply, keyOf, now, context, mini, level, storage, report, initial, busy, off } = env;
   const root = doc.documentElement;
   // la app arranca en plateado (styles.css): volver a ponerlo no es un cambio
   let lastKey = initial ? keyOf(initial) : null;
@@ -137,6 +139,7 @@ export function createWave(env) {
       hidden: doc.visibilityState === "hidden",
       mini: mini(),
       busy: busy ? busy() : false,
+      off: off ? off() : false,
       level: lvl,
       supported: typeof doc.startViewTransition === "function",
       degraded,

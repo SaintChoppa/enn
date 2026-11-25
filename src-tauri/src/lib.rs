@@ -18,6 +18,7 @@ mod media_keys;
 mod perf;
 mod player;
 mod plstores;
+mod prefs;
 mod preview;
 mod radio;
 mod rg;
@@ -40,6 +41,9 @@ pub struct EnnState {
     lib: Mutex<Library>,
     lib_path: std::path::PathBuf,
     set_path: std::path::PathBuf,
+    /// Preferencias de la interfaz (`ui/prefs.js`), aparte de los ajustes de
+    /// audio (Sprint 5, T1; ver `prefs.rs`).
+    prefs_path: std::path::PathBuf,
     /// Carpeta fija (en el directorio de configuración) donde viven las playlists.
     pl_dir: std::path::PathBuf,
     /// Caché de carátulas de álbum (accesible para media_keys).
@@ -388,6 +392,34 @@ async fn settings_set(app: tauri::AppHandle, settings: Settings) -> Result<(), S
             .and_then(|s| {
                 fsutil::write_atomic(&st.set_path, s.as_bytes()).map_err(|e| e.to_string())
             })
+    })
+    .await?
+}
+
+// ---------------------------------------------------------------- preferencias de la interfaz
+
+/// El almacén entero de `ui/prefs.js` (Sprint 5, T1). Vacío la primera vez:
+/// la interfaz migra entonces sus claves antiguas de `localStorage`.
+#[tauri::command]
+async fn prefs_get(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    off_main(move || {
+        let st = app.state::<EnnState>();
+        prefs::load(&st.prefs_path)
+    })
+    .await
+}
+
+/// Guarda el almacén entero (con las claves que esta versión no conoce).
+#[tauri::command]
+async fn prefs_set(
+    app: tauri::AppHandle,
+    prefs: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    off_main(move || {
+        let st = app.state::<EnnState>();
+        prefs::save(&st.prefs_path, &prefs)
     })
     .await?
 }
@@ -1891,6 +1923,7 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&dir);
             let lib_path = dir.join("library.json");
             let set_path = dir.join("settings.json");
+            let prefs_path = dir.join("prefs.json");
             let pl_dir = dir.join(plstores::PLAYLIST_FOLDER);
             let _ = std::fs::create_dir_all(&pl_dir);
             let art_dir = dir.join("ArtCache");
@@ -1901,6 +1934,7 @@ pub fn run() {
                 lib: Mutex::new(Library::load(&lib_path)),
                 lib_path,
                 set_path: set_path.clone(),
+                prefs_path,
                 pl_dir,
                 art_dir,
             });
@@ -1937,6 +1971,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            prefs_get,
+            prefs_set,
             play_file,
             prime_file,
             toggle_pause,

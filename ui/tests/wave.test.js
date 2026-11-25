@@ -38,7 +38,7 @@ test("decide: cuándo hay ola", () => {
   assert.equal(decide(ok), "wave");
   assert.equal(decide({ ...ok, level: "suaves" }), "wave");
   assert.equal(decide({ ...ok, same: true }), "skip");
-  for (const k of [{ hidden: true }, { mini: true }, { level: "minimas" }, { supported: false }, { degraded: true }, { busy: true }, { sinceLast: QUICK_MS - 1 }]) {
+  for (const k of [{ hidden: true }, { mini: true }, { level: "minimas" }, { supported: false }, { degraded: true }, { busy: true }, { off: true }, { sinceLast: QUICK_MS - 1 }]) {
     assert.equal(decide({ ...ok, ...k }), "plain", JSON.stringify(k));
   }
 });
