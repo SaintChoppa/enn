@@ -41,6 +41,13 @@ struct Tools {
 }
 
 static TOOLS: OnceLock<Tools> = OnceLock::new();
+/// «Actualizar el descargador solo» (Ajustes; Sprint 7, T4). Apagado, solo
+/// «Buscar ahora» lo actualiza.
+static AUTO: AtomicBool = AtomicBool::new(true);
+
+pub fn set_auto(on: bool) {
+    AUTO.store(on, Ordering::SeqCst);
+}
 
 /// ¿Toca buscar? (`last` y `now` en segundos desde 1970)
 pub fn due(last: Option<u64>, now: u64, every: Duration) -> bool {
@@ -281,7 +288,7 @@ pub fn start(app: tauri::AppHandle, dir: PathBuf) {
             std::thread::sleep(STARTUP_DELAY);
             loop {
                 if let Some(t) = TOOLS.get() {
-                    if due(last_check(t), now_secs(), CHECK_EVERY) {
+                    if AUTO.load(Ordering::SeqCst) && due(last_check(t), now_secs(), CHECK_EVERY) {
                         update_and_tell(&app);
                     }
                 }
@@ -298,6 +305,9 @@ pub fn on_known_failure(app: &tauri::AppHandle) {
     let Some(t) = TOOLS.get() else {
         return;
     };
+    if !AUTO.load(Ordering::SeqCst) {
+        return;
+    }
     {
         let mut last = t.last_failure_check.lock().unwrap();
         if last.is_some_and(|l| l.elapsed() < FAILURE_COOLDOWN) {

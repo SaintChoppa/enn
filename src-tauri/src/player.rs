@@ -6,6 +6,7 @@ use std::time::Duration;
 use crossbeam_channel::Receiver;
 use tauri::{Emitter, Manager};
 
+use crate::ahead::Ahead;
 use crate::decode::{duration_of, Decoder, Tags};
 use crate::dsp;
 
@@ -49,15 +50,8 @@ pub fn log(level: LogLevel, msg: &str) {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let line = format!("[{stamp}] [{}] {msg}\n", level.label());
-    let path = std::env::temp_dir().join("enn-debug.log");
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = f.write_all(line.as_bytes());
-    }
+    // Sprint 7, T1: `enn.log` con rotación (antes, `%TEMP%\enn-debug.log`)
+    crate::logfile::write(&line, level >= LogLevel::Warn);
     eprintln!("enn [{}]: {msg}", level.label());
 }
 
@@ -111,7 +105,7 @@ impl_int_out!(u8, 127.5);
 
 pub enum EngineCmd {
     Play {
-        dec: Decoder,
+        dec: Ahead,
         path: PathBuf,
         tags: Tags,
         dur: Option<f64>,
@@ -120,7 +114,7 @@ pub enum EngineCmd {
     /// Precarga la siguiente pista para el crossfade (C3): se mezcla solapada
     /// durante los últimos `fade_secs` de la pista en curso.
     Prime {
-        dec: Decoder,
+        dec: Ahead,
         path: PathBuf,
         tags: Tags,
         dur: Option<f64>,
@@ -131,7 +125,7 @@ pub enum EngineCmd {
     /// ecualizar; la canción en curso baja en 200 ms y queda en pausa hasta
     /// que acaba.
     PreviewStart {
-        dec: Decoder,
+        dec: Ahead,
         dur: Option<f64>,
         gain_db: f32,
     },
@@ -159,7 +153,7 @@ pub enum PlayState {
 }
 
 pub struct CurrentTrack {
-    pub dec: Decoder,
+    pub dec: Ahead,
     pub path: PathBuf,
     pub title: String,
     pub artist: String,
@@ -172,7 +166,12 @@ pub struct CurrentTrack {
     /// Ganancia a la que se acerca `gain_lin` poco a poco (normalización que
     /// llega a mitad de canción): sin saltos audibles (2026-11-12).
     pub gain_target: f32,
+    /// Fundido de entrada: el Fade que había al cargar la pista (no cambia a
+    /// mitad: sería un salto de volumen).
     pub fade_secs: f32,
+    /// Fundido de salida y ventana de crossfade: sigue al ajuste en vivo
+    /// (issue #7), salvo dentro del tramo final, donde se queda como estaba.
+    pub fade_out_secs: f32,
     /// tasa de bits media aproximada (tamaño en disco ÷ duración), calculada
     /// UNA vez al cargar la pista para no repetir `fs::metadata` en cada sondeo
     pub bitrate_kbps: Option<u32>,
@@ -184,6 +183,9 @@ pub struct Core {
     /// la pista en curso termina y es promovida.
     pub next: Option<CurrentTrack>,
     pub master: f32,
+    /// Ganancia del limitador de la amplificación (1 = no actúa); ver
+    /// `limit_frame`.
+    pub lim_gain: f32,
     pub balance: f32,
     pub eq: dsp::Eq,
     pub out_rate: u32,
@@ -202,7 +204,7 @@ pub struct Core {
     /// Vista previa sonando (tubería 2) y la que espera a que se apague la
     /// anterior (cruce de 150 ms entre pastillas).
     pub preview: Option<CurrentTrack>,
-    pub preview_next: Option<(Decoder, Option<f64>, f32)>,
+    pub preview_next: Option<(Ahead, Option<f64>, f32)>,
     /// Envolvente de apagado de la vista previa (1 = entera, 0 = apagada).
     pv_env: f32,
     pv_stopping: bool,
@@ -218,6 +220,11 @@ pub struct Core {
     /// Segundos de fade de entrada al cambiar de canción (0 = apagado).
     pub fade_secs: f32,
     pub pending_event: Option<&'static str>,
+    /// Cuántas canciones han llegado de verdad a su final (2026-11-25). La
+    /// interfaz solo pasa a la siguiente cuando sube: un «stop» (cerrar la
+    /// ventana, Ctrl+Alt+S) también deja el motor en reposo y antes se leía
+    /// como un final.
+    pub ended_seq: u64,
     pub(crate) runtime_error: Option<String>,
     pub renders: u64,
     /// anillo mono (L+R)/2 para los analizadores (espectro A5 y
@@ -249,11 +256,30 @@ const MIN_DELAY_S: f32 = 0.020;
 pub const SPEC_RING: usize = 65536;
 
 impl Core {
+    /// Cambia el Fade (issue #7). Vale para las próximas pistas y para la
+    /// salida de la que suena (la interfaz ya decide cuándo cebar con el valor
+    /// nuevo), salvo que esta ya esté en su tramo final: ahí cambiarlo daría
+    /// un salto de volumen. La entrada de la que suena no se toca.
+    pub fn set_fade(&mut self, secs: f32) {
+        let secs = secs.clamp(0.0, 15.0);
+        self.fade_secs = secs;
+        if let Some(t) = &mut self.cur {
+            let in_tail = t
+                .dur
+                .map(|d| d - t.pos_sec <= t.fade_out_secs.max(secs) as f64)
+                .unwrap_or(false);
+            if !in_tail {
+                t.fade_out_secs = secs;
+            }
+        }
+    }
+
     fn new(out_rate: u32, out_channels: u16) -> Self {
         Core {
             cur: None,
             next: None,
             master: 1.0,
+            lim_gain: 1.0,
             balance: 0.0,
             eq: dsp::Eq::new(out_rate as f64),
             out_rate,
@@ -279,6 +305,7 @@ impl Core {
             pv_event: None,
             fade_secs: 0.0,
             pending_event: None,
+            ended_seq: 0,
             runtime_error: None,
             renders: 0,
             spec_buf: vec![0.0; SPEC_RING],
@@ -296,18 +323,14 @@ impl Core {
     fn load_track(
         &mut self,
         pipe: usize,
-        mut dec: Decoder,
+        mut dec: Ahead,
         path: PathBuf,
         tags: Tags,
         dur: Option<f64>,
         gain_db: f32,
     ) {
-        log_msg(&format!(
-            "ENGINE {} cmd: {} (dur={dur:?}, sr={})",
-            ["play", "prime", "preview"][pipe],
-            path.display(),
-            dec.sample_rate
-        ));
+        // corre dentro de la llamada de audio: ni registro ni disco aquí (la
+        // línea «ENGINE … cmd» la escribe quien manda la orden)
         let out_rate = self.out_rate.max(1) as f64;
         let in_rate = dec.sample_rate.max(1) as f64;
         self.resamplers[pipe] = dsp::Resampler::new(in_rate, out_rate);
@@ -325,10 +348,10 @@ impl Core {
         let artist = tags.artist.unwrap_or_default();
         dec.served_frames = 0;
         // tasa de bits media (tamaño en disco / duración) calculada UNA vez al
-        // cargar la pista: antes se recalculaba con `fs::metadata` en cada
-        // sondeo de estado de la UI, cuatro veces por segundo
+        // cargar la pista, con el tamaño que el decodificador leyó al abrir
+        // (antes era `fs::metadata` aquí, en la llamada de audio)
         let bitrate_kbps = dur.filter(|d| *d > 0.0).and_then(|d| {
-            let bytes = std::fs::metadata(&path).ok()?.len();
+            let bytes = dec.file_bytes?;
             Some(((bytes as f64 * 8.0) / d / 1000.0).round() as u32)
         });
         let gain = (10f32).powf(gain_db.clamp(-30.0, 30.0) / 20.0);
@@ -345,6 +368,7 @@ impl Core {
             gain_lin: gain,
             gain_target: gain,
             fade_secs: self.fade_secs.max(0.0),
+            fade_out_secs: self.fade_secs.max(0.0),
             bitrate_kbps,
         };
         match pipe {
@@ -355,7 +379,7 @@ impl Core {
     }
 
     /// Empieza a sonar la vista previa (la tubería 2 debe estar libre).
-    fn start_preview(&mut self, dec: Decoder, dur: Option<f64>, gain_db: f32) {
+    fn start_preview(&mut self, dec: Ahead, dur: Option<f64>, gain_db: f32) {
         self.load_track(
             PV_PIPE,
             dec,
@@ -382,6 +406,25 @@ impl Core {
                 self.pending_event = Some("state");
             }
         }
+    }
+
+    /// Pausa todo lo que suene (canción y vista previa) sin soltar la canción:
+    /// es lo que hace cerrar la ventana (2026-11-25; antes era un «stop» y la
+    /// interfaz lo tomaba por el final de la canción y pasaba a la siguiente).
+    pub fn pause_all(&mut self) {
+        if self.preview.is_some() || self.preview_next.is_some() {
+            self.preview_next = None;
+            self.pv_stopping = true;
+        }
+        // una canción retenida por la vista previa ya está en pausa: que no
+        // vuelva a sonar al acabar la vista previa
+        self.held = false;
+        if let Some(c) = &mut self.cur {
+            if c.state == PlayState::Playing {
+                c.state = PlayState::Paused;
+            }
+        }
+        self.pending_event = Some("state");
     }
 
     /// ▶/⏸: si hay vista previa se corta y se obedece la orden (si la
@@ -589,6 +632,7 @@ impl Core {
         // a muestra, así un cambio de normalización se desliza (~0,5 s)
         let mut gain_end = 1.0f32;
         let mut fade_secs = 0.0f32;
+        let mut fade_out = 0.0f32;
         let mut cur_dur: Option<f64> = None;
         if let Some(t) = &mut cur {
             if t.state == PlayState::Playing {
@@ -598,15 +642,16 @@ impl Core {
                 gain_end = glide_gain(t.gain_lin, t.gain_target, frames, or);
                 t.gain_lin = gain_end;
                 fade_secs = t.fade_secs;
+                fade_out = t.fade_out_secs;
                 cur_dur = t.dur;
                 render_pull(self, 0, t, &mut scr[..frames * 2], frames, true);
             }
         }
         // ¿ventana de crossfade? queda menos fade+buffer de pista y hay preparada
         let xfade = next.is_some()
-            && fade_secs > 0.0
+            && fade_out > 0.0
             && cur_dur
-                .map(|d| d - buf_start <= fade_secs as f64 + frames as f64 / or)
+                .map(|d| d - buf_start <= fade_out as f64 + frames as f64 / or)
                 .unwrap_or(false);
         if xfade {
             if let Some(n) = next.as_mut() {
@@ -621,7 +666,7 @@ impl Core {
             // mezcla equal-power (potencia constante): sqrt(x) y sqrt(1-x)
             // evitan la caída de sonoridad perceptible de la mezcla lineal
             let g_next = next.as_ref().map(|n| n.gain_lin).unwrap_or(1.0);
-            let fs = fade_secs as f64;
+            let fs = fade_out as f64;
             let end = cur_dur.unwrap_or(0.0);
             for f in 0..frames {
                 let t = buf_start + f as f64 / or;
@@ -636,26 +681,24 @@ impl Core {
             // envolvente de entrada/salida (fade) + ganancia relativa de la pista
             let track_dur = cur_dur;
             let near_start = fade_secs > 0.0 && buf_start < fade_secs as f64;
-            let near_end = match (fade_secs, track_dur) {
+            let near_end = match (fade_out, track_dur) {
                 (fs, Some(d)) if fs > 0.0 => buf_start > d - fs as f64,
                 _ => false,
             };
             if gain_lin != 1.0 || gain_end != 1.0 || near_start || near_end {
                 for f in 0..frames {
                     let mut g = gain_lin + (gain_end - gain_lin) * (f as f32 / frames as f32);
-                    if fade_secs > 0.0 {
-                        let t = buf_start + f as f64 / or;
-                        let fs = fade_secs as f64;
-                        // fundido de entrada
-                        if t < fs {
-                            g *= (t / fs).clamp(0.0, 1.0) as f32;
-                        }
-                        // fundido de salida (C3): último tramo de la pista
-                        if let Some(d) = track_dur {
-                            let rem = d - t;
-                            if rem < fs {
-                                g *= (rem.max(0.0) / fs).clamp(0.0, 1.0) as f32;
-                            }
+                    let t = buf_start + f as f64 / or;
+                    // fundido de entrada
+                    if fade_secs > 0.0 && t < fade_secs as f64 {
+                        g *= (t / fade_secs as f64).clamp(0.0, 1.0) as f32;
+                    }
+                    // fundido de salida (C3): último tramo de la pista
+                    if let (true, Some(d)) = (fade_out > 0.0, track_dur) {
+                        let fs = fade_out as f64;
+                        let rem = d - t;
+                        if rem < fs {
+                            g *= (rem.max(0.0) / fs).clamp(0.0, 1.0) as f32;
                         }
                     }
                     scr[f * 2] *= g;
@@ -663,13 +706,19 @@ impl Core {
                 }
             }
         }
-        // la pista en curso murió durante el crossfade: la preparada toma su sitio
-        if xfade
-            && cur
-                .as_ref()
-                .map(|t| t.state != PlayState::Playing)
-                .unwrap_or(false)
-        {
+        // la pista en curso murió (en el crossfade, o sin él si el Fade se bajó
+        // después de prepararla: issue #7): la preparada toma su sitio, sin hueco
+        let cur_done = cur
+            .as_ref()
+            .map(|t| {
+                if xfade {
+                    t.state != PlayState::Playing
+                } else {
+                    t.ended
+                }
+            })
+            .unwrap_or(false);
+        if next.is_some() && cur_done {
             if let Some(mut n) = next.take() {
                 n.state = PlayState::Playing;
                 self.resamplers.swap(0, 1);
@@ -718,20 +767,37 @@ impl Core {
 
         let gl = 1.0 - self.balance.max(0.0);
         let gr = 1.0 + self.balance.min(0.0);
-        let m = self.master.clamp(0.0, 2.0);
+        let m = self.master.clamp(0.0, MASTER_MAX);
         let chn = self.out_channels as usize;
-        for (i, out) in data.iter_mut().enumerate() {
-            let frame = i / chn;
-            let chan = i % chn;
-            let s = match chn {
-                1 => (scr[frame * 2] + scr[frame * 2 + 1]) * 0.5,
-                2 if chan == 0 => scr[frame * 2] * gl,
-                2 => scr[frame * 2 + 1] * gr,
-                _ if chan == 0 => scr[frame * 2] * gl,
-                _ if chan == 1 => scr[frame * 2 + 1] * gr,
-                _ => (scr[frame * 2] + scr[frame * 2 + 1]) * 0.5,
-            };
-            *out = T::from_audio((s * m).clamp(-1.0, 1.0));
+        // 2026-11-24: por encima del 100 % (amplificación) un limitador evita
+        // que se recorte a lo bruto; por debajo, la señal pasa tal cual
+        // (bit-perfect con la salida exclusiva).
+        let limit = (m > 1.0 || self.lim_gain < 1.0) && chn <= 8;
+        let release = 1.0 - (-1.0 / (LIMIT_RELEASE_S * self.out_rate.max(1) as f32)).exp();
+        let mut fr = [0.0f32; 8];
+        for (frame, chunk) in data.chunks_mut(chn).enumerate() {
+            for (chan, out) in chunk.iter_mut().enumerate() {
+                let s = match chn {
+                    1 => (scr[frame * 2] + scr[frame * 2 + 1]) * 0.5,
+                    2 if chan == 0 => scr[frame * 2] * gl,
+                    2 => scr[frame * 2 + 1] * gr,
+                    _ if chan == 0 => scr[frame * 2] * gl,
+                    _ if chan == 1 => scr[frame * 2 + 1] * gr,
+                    _ => (scr[frame * 2] + scr[frame * 2 + 1]) * 0.5,
+                };
+                if limit {
+                    fr[chan] = s * m;
+                } else {
+                    *out = T::from_audio((s * m).clamp(-1.0, 1.0));
+                }
+            }
+            if limit {
+                let n = chunk.len();
+                limit_frame(&mut fr[..n], &mut self.lim_gain, release);
+                for (out, x) in chunk.iter_mut().zip(fr.iter()) {
+                    *out = T::from_audio(x.clamp(-1.0, 1.0));
+                }
+            }
         }
         self.scratch = scr;
         self.scratch2 = scr2;
@@ -822,6 +888,14 @@ impl Core {
     }
 }
 
+/// Línea del registro de cada orden de pista (fuera de la llamada de audio).
+fn log_cmd(kind: &str, path: &Path, dur: Option<f64>, sr: u32) {
+    log_msg(&format!(
+        "ENGINE {kind} cmd: {} (dur={dur:?}, sr={sr})",
+        path.display()
+    ));
+}
+
 /// Decodifica + remuestrea hasta `frames` frames estéreo para `out` usando la
 /// tubería `pipe` (0 = pista en curso, 1 = preparada para crossfade).
 /// La cadena de muestras es continua: `core.carries[pipe]` conserva lo leído y no consumido.
@@ -863,6 +937,14 @@ fn render_pull(
             0
         };
         let total = have + got;
+        if total == 0 && !cur.dec.eof() {
+            // el hilo que decodifica va atrasado (o atiende una búsqueda):
+            // silencio por ahora, sin dar la pista por acabada ni moverla
+            for s in out.iter_mut().skip(produced * 2) {
+                *s = 0.0;
+            }
+            return;
+        }
         if total == 0 {
             // fin de archivo real (solo la canción en curso avisa «ended»: si
             // no, el fin de una vista previa saltaría a la siguiente canción)
@@ -871,6 +953,7 @@ fn render_pull(
                 cur.state = PlayState::Idle;
                 if pipe == 0 {
                     core.pending_event = Some("ended");
+                    core.ended_seq += 1;
                 }
             }
             for s in out.iter_mut().skip(produced * 2) {
@@ -890,13 +973,14 @@ fn render_pull(
         };
         // fin de archivo real: el decodificador se agotó y el remuestreador
         // ya no puede producir nada más (ni siquiera con la cola retenida)
-        if got == 0 && cur.dec.eof && prod == 0 {
+        if got == 0 && cur.dec.eof() && prod == 0 {
             if !cur.ended {
                 cur.ended = true;
                 cur.state = PlayState::Idle;
                 if pipe == 0 {
                     // la pista preparada (si existe) se promociona en render_into
                     core.pending_event = Some("ended");
+                    core.ended_seq += 1;
                 }
             }
             for s in out.iter_mut().skip(produced * 2) {
@@ -1082,10 +1166,15 @@ fn audio_owner(
             dev.build_output_stream(
                 &cfg,
                 move |data: &mut [$ty], info: &cpal::OutputCallbackInfo| {
+                    // la primera vez, el hilo entra en MMCSS («Pro Audio»)
+                    crate::jobs::register_pro_audio();
                     // medición (T1): solo atómicos, sin reservar ni loguear
                     let perf_t0 = crate::perf::audio_cb_begin();
                     let mut perf_period_us = 0u64;
+                    let mut perf_latency_us = 0u64;
+                    let mut perf_locked = 0u64;
                     if let Ok(mut c) = c1.lock() {
+                        perf_locked = crate::perf::audio_cb_begin();
                         // latencia de la muestra MÁS NUEVA de este búfer: lo
                         // que tarda en empezar a sonar + lo que dura el búfer
                         let ts = info.timestamp();
@@ -1098,9 +1187,15 @@ fn audio_owner(
                         c.dev_latency_s = start + frames as f32 / c.out_rate.max(1) as f32;
                         // periodo esperado = lo que dura este búfer
                         perf_period_us = frames as u64 * 1_000_000 / c.out_rate.max(1) as u64;
+                        perf_latency_us = (c.dev_latency_s.max(0.0) * 1e6) as u64;
                         c.render_into(data);
                     }
-                    crate::perf::audio_cb_end(perf_t0, perf_period_us);
+                    crate::perf::audio_cb_end(
+                        perf_t0,
+                        perf_locked,
+                        perf_period_us,
+                        perf_latency_us,
+                    );
                 },
                 move |e| {
                     let m = format!("error del stream de audio: {e}");
@@ -1196,6 +1291,12 @@ impl Player {
             self.ensure_streams()?;
         }
         Ok(())
+    }
+
+    /// El usuario eligió una salida (no la predeterminada). Para el
+    /// diagnóstico: el nombre no se cuenta, puede llevar el de su dueño.
+    pub fn device_chosen(&self) -> bool {
+        self.device_name.lock().unwrap().is_some()
     }
 
     pub fn exclusive_on(&self) -> bool {
@@ -1409,8 +1510,9 @@ impl Player {
         if let Ok(mut c) = self.core.lock() {
             c.runtime_error = None;
         }
+        log_cmd("play", path, dur, dec.sample_rate);
         self.push(EngineCmd::Play {
-            dec,
+            dec: Ahead::spawn(dec),
             path: path.to_path_buf(),
             tags: opened.tags,
             dur,
@@ -1429,8 +1531,9 @@ impl Player {
     ) -> Result<(), String> {
         let (dec, opened) = Decoder::open(path).map_err(|e| e.to_string())?;
         let dur = duration_of(&opened).or(dur_hint);
+        log_cmd("prime", path, dur, dec.sample_rate);
         self.push(EngineCmd::Prime {
-            dec,
+            dec: Ahead::spawn(dec),
             path: path.to_path_buf(),
             tags: opened.tags,
             dur,
@@ -1444,9 +1547,11 @@ impl Player {
     pub fn preview_start(&self, path: &Path, gain_db: f32) -> Result<(), String> {
         let (dec, opened) = Decoder::open(path).map_err(|e| e.to_string())?;
         self.ensure_streams()?;
+        let dur = duration_of(&opened);
+        log_cmd("preview", path, dur, dec.sample_rate);
         self.push(EngineCmd::PreviewStart {
-            dec,
-            dur: duration_of(&opened),
+            dec: Ahead::spawn(dec),
+            dur,
             gain_db,
         });
         Ok(())
@@ -1458,7 +1563,7 @@ impl Player {
 
     pub fn set_fade(&self, secs: f32) {
         if let Ok(mut c) = self.core.lock() {
-            c.fade_secs = secs.clamp(0.0, 15.0);
+            c.set_fade(secs);
         }
     }
 
@@ -1477,6 +1582,12 @@ impl Player {
         }
     }
 
+    pub fn pause_all(&self) {
+        if let Ok(mut c) = self.core.lock() {
+            c.pause_all();
+        }
+    }
+
     pub fn stop(&self) {
         if let Ok(mut c) = self.core.lock() {
             c.cur = None;
@@ -1492,7 +1603,7 @@ impl Player {
 
     pub fn set_volume(&self, v: f32) {
         if let Ok(mut c) = self.core.lock() {
-            c.master = v.clamp(0.0, 2.0);
+            c.master = v.clamp(0.0, MASTER_MAX);
         }
     }
 
@@ -1654,6 +1765,65 @@ fn glide_gain(from: f32, target: f32, frames: usize, rate: f64) -> f32 {
     target + (from - target) * k
 }
 
+/// Volumen máximo del motor: +18 dB. La interfaz no pasa de +6 dB sobre el
+/// nivel real, pero una canción que la normalización bajó (los másteres
+/// fuertes, hasta −12 dB) necesita más para llegar ahí (antes el tope de 1,5
+/// dejaba un tramo muerto en la barra).
+pub const MASTER_MAX: f32 = 8.0;
+/// Techo del limitador (−0,2 dBFS) y lo que tarda en soltar.
+const LIMIT_CEIL: f32 = 0.977;
+const LIMIT_RELEASE_S: f32 = 0.15;
+
+/// Limitador de un fotograma (todas sus muestras con la misma ganancia, para
+/// no mover la imagen estéreo): si el pico supera el techo, la ganancia baja
+/// al instante lo justo; si no, vuelve hacia 1 poco a poco (`release`).
+pub(crate) fn limit_frame(frame: &mut [f32], gain: &mut f32, release: f32) {
+    let peak = frame.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+    if peak * *gain > LIMIT_CEIL {
+        *gain = LIMIT_CEIL / peak;
+    }
+    for x in frame.iter_mut() {
+        *x *= *gain;
+    }
+    *gain += (1.0 - *gain) * release;
+}
+
+#[cfg(test)]
+mod tests_limit {
+    use super::*;
+
+    #[test]
+    fn el_limitador_nunca_pasa_del_techo_y_suelta_despues() {
+        let rate = 48000.0f32;
+        let release = 1.0 - (-1.0 / (LIMIT_RELEASE_S * rate)).exp();
+        let mut g = 1.0;
+        // una sinusoide a todo volumen con +6 dB (×2): recortaría a lo bruto
+        for i in 0..48000 {
+            let x = (i as f32 * 0.05).sin() * 2.0;
+            let mut fr = [x, -x];
+            limit_frame(&mut fr, &mut g, release);
+            assert!(fr[0].abs() <= LIMIT_CEIL + 1e-6, "muestra {i}: {}", fr[0]);
+            assert_eq!(fr[0], -fr[1], "la imagen estéreo no se mueve");
+        }
+        assert!(g < 0.6, "con la señal fuerte sigue actuando: {g}");
+        // vuelve el silencio: medio segundo después ya casi no actúa
+        for _ in 0..24000 {
+            let mut fr = [0.0, 0.0];
+            limit_frame(&mut fr, &mut g, release);
+        }
+        assert!(g > 0.95, "suelta: {g}");
+    }
+
+    #[test]
+    fn lo_que_no_pasa_del_techo_sale_igual() {
+        let mut g = 1.0;
+        let mut fr = [0.5, -0.25];
+        limit_frame(&mut fr, &mut g, 0.001);
+        assert_eq!(fr, [0.5, -0.25]);
+        assert_eq!(g, 1.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1702,6 +1872,59 @@ mod tests {
         }
     }
 
+    /// 2026-11-25: cerrar la ventana pausa (la canción y su posición se
+    /// quedan) y no cuenta como final; solo el final de verdad sube
+    /// `ended_seq`, que es lo que hace pasar a la siguiente en la interfaz.
+    #[test]
+    fn cerrar_pausa_y_solo_el_final_de_verdad_cuenta() {
+        let wa = std::env::temp_dir().join(format!("enn-close-{}.wav", std::process::id()));
+        write_sine_wav(&wa, 1, 440.0);
+        let mut core = Core::new(48000, 2);
+        let play = |core: &mut Core| {
+            let (dec, opened) = crate::decode::Decoder::open(&wa).expect("abrir wav");
+            let dur = duration_of(&opened);
+            core.cmds.push_back(EngineCmd::Play {
+                dec: dec.into(),
+                path: wa.clone(),
+                tags: Default::default(),
+                dur,
+                gain_db: 0.0,
+            });
+        };
+        play(&mut core);
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..30 {
+            core.render_into::<f32>(&mut buf);
+        }
+        assert!(matches!(
+            core.cur.as_ref().unwrap().state,
+            PlayState::Playing
+        ));
+
+        // cerrar la ventana
+        core.pause_all();
+        let t = core.cur.as_ref().expect("la canción se queda cargada");
+        assert!(matches!(t.state, PlayState::Paused));
+        assert_eq!(t.path, wa);
+        for _ in 0..200 {
+            core.render_into::<f32>(&mut buf);
+        }
+        assert!(
+            matches!(core.cur.as_ref().unwrap().state, PlayState::Paused),
+            "en pausa no avanza ni acaba"
+        );
+        assert_eq!(core.ended_seq, 0, "pausar no es un final");
+
+        // vuelve a sonar y llega a su final de verdad
+        core.toggle();
+        for _ in 0..200 {
+            core.render_into::<f32>(&mut buf);
+        }
+        assert_eq!(core.ended_seq, 1, "el final de verdad se cuenta");
+        assert_eq!(core.pending_event, Some("ended"));
+        let _ = std::fs::remove_file(&wa);
+    }
+
     /// C3: la pista preparada se promociona al morir la actual, con crossfade.
     #[test]
     fn crossfade_promotes_primed() {
@@ -1717,7 +1940,7 @@ mod tests {
             let mut c = core.lock().unwrap();
             c.fade_secs = 1.0;
             c.cmds.push_back(EngineCmd::Play {
-                dec,
+                dec: dec.into(),
                 path: wa.clone(),
                 tags: Default::default(),
                 dur,
@@ -1742,7 +1965,7 @@ mod tests {
             let dur = duration_of(&opened);
             let mut c = core.lock().unwrap();
             c.cmds.push_back(EngineCmd::Prime {
-                dec,
+                dec: dec.into(),
                 path: wb.clone(),
                 tags: Default::default(),
                 dur,
@@ -1770,6 +1993,141 @@ mod tests {
         let _ = std::fs::remove_file(&wb);
     }
 
+    /// Abre `path` y lo manda como `Play` (o `Prime`) al motor de prueba.
+    fn send_track(core: &Arc<Mutex<Core>>, path: &Path, prime: bool) {
+        let (dec, opened) = crate::decode::Decoder::open(path).expect("abrir wav");
+        let dur = duration_of(&opened);
+        let mut c = core.lock().unwrap();
+        let cmd = if prime {
+            EngineCmd::Prime {
+                dec: dec.into(),
+                path: path.to_path_buf(),
+                tags: Default::default(),
+                dur,
+                gain_db: 0.0,
+            }
+        } else {
+            EngineCmd::Play {
+                dec: dec.into(),
+                path: path.to_path_buf(),
+                tags: Default::default(),
+                dur,
+                gain_db: 0.0,
+            }
+        };
+        c.cmds.push_back(cmd);
+    }
+
+    /// Renderiza hasta que suena `want` (o se agotan `max` bloques de 10 ms).
+    fn render_until(core: &Arc<Mutex<Core>>, want: &Path, max: usize) -> bool {
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..max {
+            core.lock().unwrap().render_into::<f32>(&mut buf);
+            let c = core.lock().unwrap();
+            if c.cur
+                .as_ref()
+                .map(|t| t.path == want && t.state == PlayState::Playing)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Issue #7: con el Fade subido a mitad de canción (de 0 a 1 s), la
+    /// siguiente preparada se cruza y toma el mando; antes la canción acababa
+    /// sin cruce y la interfaz volvía a empezar la siguiente desde 0.
+    #[test]
+    fn fade_subido_a_mitad_encadena_la_siguiente() {
+        let wa = std::env::temp_dir().join("enn-i7-a.wav");
+        let wb = std::env::temp_dir().join("enn-i7-b.wav");
+        write_sine_wav(&wa, 4, 440.0);
+        write_sine_wav(&wb, 4, 880.0);
+        let core = Arc::new(Mutex::new(Core::new(48000, 2)));
+        core.lock().unwrap().set_fade(0.0);
+        send_track(&core, &wa, false);
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..150 {
+            core.lock().unwrap().render_into::<f32>(&mut buf); // 1,5 s
+        }
+        core.lock().unwrap().set_fade(1.0); // a mitad de canción
+        assert_eq!(
+            core.lock().unwrap().cur.as_ref().unwrap().fade_out_secs,
+            1.0
+        );
+        send_track(&core, &wb, true);
+        let ended_before = core.lock().unwrap().ended_seq;
+        assert!(
+            render_until(&core, &wb, 400),
+            "la B debería tomar el mando con el cruce"
+        );
+        let c = core.lock().unwrap();
+        assert!(c.next.is_none());
+        // la B entra antes de que la A acabe del todo: hubo cruce, no un corte
+        assert_eq!(c.pending_event, Some("track"));
+        let _ = ended_before;
+        let _ = std::fs::remove_file(&wa);
+        let _ = std::fs::remove_file(&wb);
+    }
+
+    /// Issue #7: el fundido de entrada no cambia a mitad (sería un salto de
+    /// volumen); y dentro del tramo final, la salida tampoco.
+    #[test]
+    fn fade_cambiado_no_salta_al_empezar_ni_al_final() {
+        let wa = std::env::temp_dir().join("enn-i7-c.wav");
+        write_sine_wav(&wa, 4, 440.0);
+        let core = Arc::new(Mutex::new(Core::new(48000, 2)));
+        core.lock().unwrap().set_fade(2.0);
+        send_track(&core, &wa, false);
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..30 {
+            core.lock().unwrap().render_into::<f32>(&mut buf); // 0,3 s: entrando
+        }
+        core.lock().unwrap().set_fade(0.0);
+        {
+            let c = core.lock().unwrap();
+            let t = c.cur.as_ref().unwrap();
+            assert_eq!(t.fade_secs, 2.0, "la entrada sigue con su fundido");
+            assert_eq!(t.fade_out_secs, 0.0, "la salida sigue al ajuste");
+        }
+        core.lock().unwrap().set_fade(1.0);
+        for _ in 0..330 {
+            core.lock().unwrap().render_into::<f32>(&mut buf); // a 3,6 s: en el tramo final
+        }
+        core.lock().unwrap().set_fade(3.0);
+        assert_eq!(
+            core.lock().unwrap().cur.as_ref().unwrap().fade_out_secs,
+            1.0,
+            "dentro del tramo final no cambia"
+        );
+        let _ = std::fs::remove_file(&wa);
+    }
+
+    /// Issue #7: si la interfaz preparó la siguiente pero ya no hay cruce (el
+    /// Fade se bajó a 0 después), el motor la toma igualmente al acabar, sin
+    /// hueco, en vez de pararse y dejar que la interfaz la empiece de cero.
+    #[test]
+    fn preparada_sin_cruce_toma_el_mando_al_acabar() {
+        let wa = std::env::temp_dir().join("enn-i7-d.wav");
+        let wb = std::env::temp_dir().join("enn-i7-e.wav");
+        write_sine_wav(&wa, 2, 440.0);
+        write_sine_wav(&wb, 2, 880.0);
+        let core = Arc::new(Mutex::new(Core::new(48000, 2)));
+        core.lock().unwrap().set_fade(0.0);
+        send_track(&core, &wa, false);
+        send_track(&core, &wb, true);
+        assert!(
+            render_until(&core, &wb, 400),
+            "la B debería seguir a la A sin hueco"
+        );
+        let c = core.lock().unwrap();
+        assert!(c.next.is_none());
+        assert_eq!(c.pending_event, Some("track"));
+        let _ = std::fs::remove_file(&wa);
+        let _ = std::fs::remove_file(&wb);
+    }
+
     /// ADR #93: el anillo de análisis va `lookahead_s()` por delante de lo
     /// que sale al dispositivo, y la línea de retardo es bit-exacta.
     #[test]
@@ -1783,7 +2141,7 @@ mod tests {
             let mut c = core.lock().unwrap();
             c.dev_latency_s = 0.030; // como si el dispositivo aportara 30 ms
             c.cmds.push_back(EngineCmd::Play {
-                dec,
+                dec: dec.into(),
                 path: wa.clone(),
                 tags: Default::default(),
                 dur,
@@ -1827,7 +2185,7 @@ mod tests {
             let dur = duration_of(&opened);
             let mut c = core.lock().unwrap();
             c.cmds.push_back(EngineCmd::Play {
-                dec,
+                dec: dec.into(),
                 path: wa.clone(),
                 tags: Default::default(),
                 dur,
@@ -1935,7 +2293,7 @@ mod tests {
             let dur = duration_of(&opened);
             let mut c = core.lock().unwrap();
             c.cmds.push_back(EngineCmd::Play {
-                dec,
+                dec: dec.into(),
                 path: wav.clone(),
                 tags: Default::default(),
                 dur,
@@ -1972,7 +2330,7 @@ mod tests {
                     c.cur.as_ref().map(|t| t.pos_sec).unwrap_or(0.0),
                     c.cur.as_ref().map(|t| t.state).unwrap_or(PlayState::Idle),
                     c.cur.as_ref().and_then(|t| t.dec.n_frames),
-                    c.cur.as_ref().map(|t| t.dec.eof).unwrap_or(false),
+                    c.cur.as_ref().map(|t| t.dec.eof()).unwrap_or(false),
                     c.cur.as_ref().map(|t| t.dec.served_frames).unwrap_or(0),
                 )
             };
@@ -2008,7 +2366,7 @@ mod tests {
             (
                 c.cur.as_ref().map(|t| t.state).unwrap_or(PlayState::Idle),
                 c.cur.as_ref().map(|t| t.pos_sec).unwrap_or(-1.0),
-                c.cur.as_ref().map(|t| t.dec.eof).unwrap_or(false),
+                c.cur.as_ref().map(|t| t.dec.eof()).unwrap_or(false),
             )
         };
         drop(kill_tx);
@@ -2029,7 +2387,7 @@ mod tests {
     fn play_cmd(path: &Path) -> EngineCmd {
         let (dec, opened) = crate::decode::Decoder::open(path).expect("abrir wav");
         EngineCmd::Play {
-            dec,
+            dec: dec.into(),
             path: path.to_path_buf(),
             tags: Default::default(),
             dur: duration_of(&opened),
@@ -2040,7 +2398,7 @@ mod tests {
     fn preview_cmd(path: &Path) -> EngineCmd {
         let (dec, opened) = crate::decode::Decoder::open(path).expect("abrir wav");
         EngineCmd::PreviewStart {
-            dec,
+            dec: dec.into(),
             dur: duration_of(&opened),
             gain_db: -4.0,
         }

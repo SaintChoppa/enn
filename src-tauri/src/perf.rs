@@ -6,6 +6,9 @@
 //!   primera línea de `run()`). La primera vez gana.
 //! - Estadísticas de la llamada de audio en tiempo real: solo atómicos (sin
 //!   reservar memoria, sin cerrojos y sin logs dentro de la llamada).
+//! - Cortes con su hora (Sprint 7, T7): cada llamada tardía o lenta se deja en
+//!   un anillo de atómicos y otro hilo la escribe en el registro, para saber
+//!   cuándo pasó y si fue esperando al motor o pintando.
 //! - Modo banco (`--bench-startup [--bench-out <ruta>]`): al llegar la marca
 //!   `interactivo` (o a los 20 s) escribe el informe en JSON y cierra la app.
 //! - Modo reposo (`--bench-idle`): igual, pero espera a que la interfaz mida
@@ -50,7 +53,8 @@ pub struct AudioStats {
     /// percentil 99 estimado por el histograma: límite superior de su cubo,
     /// acotado por `max_us` (µs)
     pub p99_us: u64,
-    /// llamadas separadas de la anterior más de 2× el periodo esperado
+    /// llamadas separadas de la anterior más de lo que aguanta la cola del
+    /// dispositivo (el mayor de 2 periodos y su latencia): cortes que se oyen
     pub late: u64,
 }
 
@@ -166,6 +170,46 @@ pub fn report() -> PerfReport {
 
 // ---------------------------------------------------------------- audio
 
+/// Un corte de audio, para el registro.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Glitch {
+    /// inicio de la llamada (µs desde el inicio del proceso)
+    pub at_us: u64,
+    /// separación desde la llamada anterior (0 = no había anterior)
+    pub gap_us: u64,
+    /// lo que duró la llamada
+    pub dur_us: u64,
+    /// de eso, lo que esperó al cerrojo del motor
+    pub wait_us: u64,
+    /// lo que dura su búfer
+    pub period_us: u64,
+    /// lo que aguanta la cola del dispositivo sin llamada (el mayor de 2
+    /// periodos y la latencia de salida): por debajo no se oye nada
+    pub budget_us: u64,
+}
+
+impl Glitch {
+    /// La propia llamada tardó más de lo que aguanta la cola (el corte es suyo).
+    pub fn slow(&self) -> bool {
+        self.dur_us > self.budget_us
+    }
+}
+
+/// Cortes que caben sin que nadie los lea (con el volcado cada 2 s, sobra).
+const RING: usize = 64;
+
+/// Hueco del anillo. `seq` = número del corte + 1 cuando está completo, 0
+/// mientras se escribe (como un seqlock: el lector lo mira antes y después).
+struct Slot {
+    seq: AtomicU64,
+    at: AtomicU64,
+    gap: AtomicU64,
+    dur: AtomicU64,
+    wait: AtomicU64,
+    period: AtomicU64,
+    budget: AtomicU64,
+}
+
 /// Contadores de la llamada de audio. Todo atómico: se actualiza desde el
 /// hilo de tiempo real.
 pub struct AudioCounters {
@@ -174,40 +218,143 @@ pub struct AudioCounters {
     late: AtomicU64,
     /// inicio de la llamada anterior en µs + 1 (0 = no hay anterior)
     last_start: AtomicU64,
+    /// la llamada anterior fue lenta (su hueco con la siguiente ya está dicho)
+    prev_slow: AtomicBool,
     hist: [AtomicU64; BUCKETS],
+    /// cortes escritos hasta ahora (el siguiente va en `head % RING`)
+    head: AtomicU64,
+    ring: [Slot; RING],
 }
 
 impl AudioCounters {
     pub const fn new() -> Self {
         #[allow(clippy::declare_interior_mutable_const)]
         const Z: AtomicU64 = AtomicU64::new(0);
+        #[allow(clippy::declare_interior_mutable_const)]
+        const S: Slot = Slot {
+            seq: Z,
+            at: Z,
+            gap: Z,
+            dur: Z,
+            wait: Z,
+            period: Z,
+            budget: Z,
+        };
         AudioCounters {
             calls: Z,
             max_us: Z,
             late: Z,
             last_start: Z,
+            prev_slow: AtomicBool::new(false),
             hist: [Z; BUCKETS],
+            head: Z,
+            ring: [S; RING],
         }
     }
 
     /// Anota una llamada que empezó en `start_us` y duró `dur_us`.
     /// `period_us` es el periodo esperado entre llamadas (0 = desconocido:
-    /// no se cuentan llamadas tardías).
-    #[inline]
+    /// no se cuentan llamadas tardías); aguante de 2 periodos. Solo lo usan
+    /// las pruebas; la app llama a `record_wait`.
+    #[cfg(test)]
     pub fn record(&self, start_us: u64, dur_us: u64, period_us: u64) {
+        self.record_wait(start_us, dur_us, 0, period_us, 0);
+    }
+
+    /// Como `record`, sabiendo cuánto de `dur_us` se fue esperando al motor
+    /// y la latencia de salida `latency_us`: mientras la cola del dispositivo
+    /// tenga audio, un retraso no se oye (2026-12-04: con 2 periodos a secas,
+    /// 213 de 241 «cortes» eran huecos de 20–25 ms con 46 ms en cola).
+    #[inline]
+    pub fn record_wait(
+        &self,
+        start_us: u64,
+        dur_us: u64,
+        wait_us: u64,
+        period_us: u64,
+        latency_us: u64,
+    ) {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.max_us.fetch_max(dur_us, Ordering::Relaxed);
         self.hist[bucket_of(dur_us)].fetch_add(1, Ordering::Relaxed);
         let cur = start_us.saturating_add(1);
         let prev = self.last_start.swap(cur, Ordering::Relaxed);
-        if prev != 0 && period_us > 0 && cur.saturating_sub(prev) > period_us.saturating_mul(2) {
+        let gap_us = if prev != 0 {
+            cur.saturating_sub(prev)
+        } else {
+            0
+        };
+        let budget_us = period_us.saturating_mul(2).max(latency_us);
+        let late = prev != 0 && period_us > 0 && gap_us > budget_us;
+        if late {
             self.late.fetch_add(1, Ordering::Relaxed);
         }
+        let slow = period_us > 0 && dur_us > budget_us;
+        let was_slow = self.prev_slow.swap(slow, Ordering::Relaxed);
+        // un hueco que solo es la llamada lenta de antes ya está anotado
+        if slow || (late && !was_slow) {
+            self.push(Glitch {
+                at_us: start_us,
+                gap_us,
+                dur_us,
+                wait_us: wait_us.min(dur_us),
+                period_us,
+                budget_us,
+            });
+        }
+    }
+
+    /// Deja el corte en el anillo. Sin reservar ni bloquear.
+    #[inline]
+    fn push(&self, g: Glitch) {
+        let n = self.head.fetch_add(1, Ordering::Relaxed);
+        let s = &self.ring[(n % RING as u64) as usize];
+        s.seq.store(0, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        s.at.store(g.at_us, Ordering::Relaxed);
+        s.gap.store(g.gap_us, Ordering::Relaxed);
+        s.dur.store(g.dur_us, Ordering::Relaxed);
+        s.wait.store(g.wait_us, Ordering::Relaxed);
+        s.period.store(g.period_us, Ordering::Relaxed);
+        s.budget.store(g.budget_us, Ordering::Relaxed);
+        s.seq.store(n + 1, Ordering::Release);
+    }
+
+    /// Cortes desde el número `from`: `(cortes, siguiente from, perdidos)`.
+    /// Perdidos = los que el anillo ya pisó antes de leerlos.
+    pub fn drain(&self, from: u64) -> (Vec<Glitch>, u64, u64) {
+        let head = self.head.load(Ordering::Acquire);
+        let start = from.max(head.saturating_sub(RING as u64));
+        let mut lost = start.saturating_sub(from);
+        let mut out = Vec::new();
+        for n in start..head {
+            let s = &self.ring[(n % RING as u64) as usize];
+            if s.seq.load(Ordering::Acquire) != n + 1 {
+                lost += 1;
+                continue;
+            }
+            let g = Glitch {
+                at_us: s.at.load(Ordering::Relaxed),
+                gap_us: s.gap.load(Ordering::Relaxed),
+                dur_us: s.dur.load(Ordering::Relaxed),
+                wait_us: s.wait.load(Ordering::Relaxed),
+                period_us: s.period.load(Ordering::Relaxed),
+                budget_us: s.budget.load(Ordering::Relaxed),
+            };
+            std::sync::atomic::fence(Ordering::Acquire);
+            if s.seq.load(Ordering::Relaxed) != n + 1 {
+                lost += 1;
+                continue;
+            }
+            out.push(g);
+        }
+        (out, head.max(from), lost)
     }
 
     /// Olvida la llamada anterior: el hueco al (re)abrir un stream no es un corte.
     pub fn gap_reset(&self) {
         self.last_start.store(0, Ordering::Relaxed);
+        self.prev_slow.store(false, Ordering::Relaxed);
     }
 
     pub fn reset(&self) {
@@ -281,11 +428,99 @@ pub fn audio_cb_begin() -> u64 {
     now_us()
 }
 
-/// Final de la llamada de audio. Solo atómicos.
+/// Final de la llamada de audio. Solo atómicos. `locked_us` es el instante en
+/// que se consiguió el cerrojo del motor (de `audio_cb_begin`; 0 = no se
+/// consiguió), para separar la espera del trabajo. `latency_us`: audio en
+/// cola en el dispositivo (lo que aguanta sin otra llamada).
 #[inline]
-pub fn audio_cb_end(start_us: u64, period_us: u64) {
+pub fn audio_cb_end(start_us: u64, locked_us: u64, period_us: u64, latency_us: u64) {
     let end = now_us();
-    AUDIO.record(start_us, end.saturating_sub(start_us), period_us);
+    let wait = if locked_us >= start_us {
+        locked_us - start_us
+    } else {
+        end.saturating_sub(start_us)
+    };
+    AUDIO.record_wait(
+        start_us,
+        end.saturating_sub(start_us),
+        wait,
+        period_us,
+        latency_us,
+    );
+}
+
+/// ¿El hilo de audio entró en el planificador multimedia (MMCSS)?
+/// 0 = aún no se sabe, 1 = sí, 2 = no.
+static MMCSS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_mmcss(ok: bool) {
+    MMCSS.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+}
+
+/// Para el diagnóstico.
+pub fn mmcss() -> Option<bool> {
+    match MMCSS.load(Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+fn ms(us: u64) -> String {
+    format!("{:.1} ms", us as f64 / 1000.0)
+}
+
+/// Línea del registro para un corte visto `age_us` después de empezar.
+pub fn describe_glitch(g: &Glitch, age_us: u64) -> String {
+    let what = if g.slow() {
+        format!(
+            "la llamada tardó {} con un búfer de {}",
+            ms(g.dur_us),
+            ms(g.period_us)
+        )
+    } else {
+        format!(
+            "{} sin llamada (una cada {})",
+            ms(g.gap_us),
+            ms(g.period_us)
+        )
+    };
+    let why = if g.wait_us * 2 >= g.dur_us && g.slow() {
+        format!(", {} esperando al motor", ms(g.wait_us))
+    } else if g.slow() {
+        format!(", {} pintando", ms(g.dur_us - g.wait_us))
+    } else {
+        String::new()
+    };
+    format!(
+        "corte de audio: {what}{why} (hace {:.1} s)",
+        age_us as f64 / 1e6
+    )
+}
+
+/// Lo más que se escribe de una vez (si hay más, una línea con el resto).
+const LOG_BURST: usize = 8;
+
+/// Hilo que pasa los cortes al registro cada 2 s (con su hora en la línea).
+pub fn start_glitch_log() {
+    let _ = std::thread::Builder::new()
+        .name("enn-audio-cortes".into())
+        .spawn(|| {
+            let mut from = 0;
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let (gs, next, lost) = AUDIO.drain(from);
+                from = next;
+                let now = now_us();
+                for g in gs.iter().take(LOG_BURST) {
+                    crate::player::log_warn(&describe_glitch(g, now.saturating_sub(g.at_us)));
+                }
+                let more = gs.len().saturating_sub(LOG_BURST) as u64 + lost;
+                if more > 0 {
+                    crate::player::log_warn(&format!("corte de audio: y {more} más seguidos"));
+                }
+            }
+        });
 }
 
 /// Llamar al abrir un stream (fuera de la llamada de audio).
@@ -495,6 +730,77 @@ mod tests {
         }
         let s = a.snapshot();
         assert_eq!(bucket_of(s.p99_us), bucket_of(10_000));
+    }
+
+    #[test]
+    fn cada_corte_queda_con_su_hora_y_su_causa() {
+        let a = AudioCounters::new();
+        // periodo 10 ms: normal, lenta de 443 ms esperando al motor (su hueco
+        // con la siguiente no se repite), normal, hueco de 35 ms
+        a.record_wait(1_000, 500, 0, 10_000, 0);
+        a.record_wait(11_000, 443_000, 440_000, 10_000, 0);
+        a.record_wait(454_000, 500, 0, 10_000, 0);
+        a.record_wait(489_000, 500, 0, 10_000, 0);
+        let (gs, next, lost) = a.drain(0);
+        assert_eq!((next, lost), (2, 0));
+        assert_eq!(gs.len(), 2);
+        assert!(gs[0].slow());
+        assert_eq!((gs[0].at_us, gs[0].wait_us), (11_000, 440_000));
+        assert!(!gs[1].slow());
+        assert_eq!((gs[1].at_us, gs[1].gap_us), (489_000, 35_000));
+        // sin latencia conocida, el aguante es de 2 periodos (2 huecos > 20 ms)
+        assert_eq!(a.snapshot().late, 2);
+        // ya leídos: nada nuevo
+        assert_eq!(a.drain(next).0.len(), 0);
+        assert_eq!(
+            describe_glitch(&gs[0], 2_500_000),
+            "corte de audio: la llamada tardó 443.0 ms con un búfer de 10.0 ms, 440.0 ms esperando al motor (hace 2.5 s)"
+        );
+        assert_eq!(
+            describe_glitch(&gs[1], 0),
+            "corte de audio: 35.0 ms sin llamada (una cada 10.0 ms) (hace 0.0 s)"
+        );
+    }
+
+    #[test]
+    fn el_anillo_cuenta_los_cortes_que_ya_piso() {
+        let a = AudioCounters::new();
+        for i in 0..(RING as u64 + 5) {
+            // todas lentas: 25 ms con búfer de 10 (aguanta 20)
+            a.record_wait(i * 100_000, 25_000, 0, 10_000, 0);
+        }
+        let (gs, next, lost) = a.drain(0);
+        assert_eq!(gs.len(), RING);
+        assert_eq!(lost, 5);
+        assert_eq!(next, RING as u64 + 5);
+        assert_eq!(gs[0].at_us, 5 * 100_000);
+        assert_eq!(
+            describe_glitch(&gs[0], 0),
+            "corte de audio: la llamada tardó 25.0 ms con un búfer de 10.0 ms, 25.0 ms pintando (hace 0.0 s)"
+        );
+    }
+
+    #[test]
+    fn con_cola_en_el_dispositivo_un_retraso_corto_no_es_corte() {
+        // búfer de 10 ms y 44 ms en cola (lo que da la salida compartida aquí):
+        // los huecos de 20–25 ms y una llamada de 30 ms no se oyen; un hueco
+        // de 50 ms y una llamada de 60 ms, sí
+        let a = AudioCounters::new();
+        let lat = 44_000;
+        a.record_wait(0, 500, 0, 10_000, lat);
+        a.record_wait(20_100, 500, 0, 10_000, lat);
+        a.record_wait(45_000, 30_000, 0, 10_000, lat);
+        a.record_wait(80_000, 500, 0, 10_000, lat);
+        assert_eq!(a.drain(0).0.len(), 0);
+        assert_eq!(a.snapshot().late, 0);
+        a.record_wait(130_000, 500, 0, 10_000, lat);
+        a.record_wait(140_000, 60_000, 0, 10_000, lat);
+        let (gs, _, _) = a.drain(0);
+        assert_eq!(gs.len(), 2);
+        assert!(!gs[0].slow() && gs[0].gap_us == 50_000);
+        assert!(gs[1].slow());
+        assert_eq!(gs[1].budget_us, lat);
+        assert_eq!(a.snapshot().late, 1);
     }
 
     #[test]

@@ -9,7 +9,27 @@ tags: [enn, kanban, seguimiento]
 ---
 
 ## Por hacer
+- [ ] Dependencias: pasar a Tauri 2.13 (wry 0.58, tao 0.38) después de la beta, con una ronda de pruebas; y `cargo audit` en la CI ([[Pruebas - Sprint 7]])
 
+- [ ] Audio: ya instalada (2026-12-04); tras unas horas de uso normal, mirar `enn.log` (esperado: 0 «corte de audio» salvo al perder Windows el dispositivo) y en «Copiar diagnóstico» que diga «prioridad multimedia» ([[Pruebas - Sprint 7]])
+- [ ] Memoria: la de WebView2 sube ~90 MB entre la 1.ª y la 2.ª hora y luego se queda plana; medir proceso a proceso (al acabar, el de la GPU tenía 310 MB) ([[Pruebas - Sprint 7]], issue #1)
+- [ ] Ronda 2026-11-26 · Revisión del propietario: avisos nuevos, colecciones con orden, Géneros/Por año/Actividad, la tarjeta en ventanas estrechas ([[Pruebas - Ronda de pulido 2026-11-26]])
+- [ ] Issue #7 (cerrada) · Propietario: oír el cruce tras subir el Fade a mitad de canción (el registro ya lo confirma en la Enn real, 2026-12-04) ([[Pruebas - Sprint 7]])
+- [ ] Issue #4 · Decide el propietario: ¿resolver de antemano más resultados de la búsqueda (más red y CPU) para bajar la vista previa en frío de 4 s?
+- [ ] Issue #5 · Terminar la revisión: `downloader.rs` (cancelar, terminar, reintentar) y el hilo de audio (`render_into`, `mix_preview`)
+- [ ] Sprint 7 · Propietario: copia cifrada de `%USERPROFILE%\.tauri\enn-updater.key` fuera del equipo y secretos de GitHub `TAURI_SIGNING_PRIVATE_KEY` (contenido del archivo) y `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (vacío)
+- [ ] Sprint 7 · Propietario: solicitud a SignPath Foundation; al aprobarla, variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` y secreto `SIGNPATH_API_TOKEN`
+- [ ] Sprint 7 · Tamaño: ffmpeg reducido (solo lo que usa Enn) si baja de 40 MB sin perder funciones
+- [ ] Playlists: viven en `Enn Playlists\Enn Playlists\` (carpeta repetida, ya era así en la 0.1); revisar `plstores.rs` sin perder las existentes
+- [ ] Playlists: la vista sigue con acordeones «▶»; pasarla al diseño de pastillas y página como Géneros y Por año
+- [ ] Vista previa: algunas canciones dan «403 Forbidden» de YouTube aunque se pida otra URL; probar a bajar el trozo con yt-dlp (`--download-sections`) en vez de abrir la URL con ffmpeg ([[Pruebas - Ronda de pulido 2026-11-26]])
+- [ ] Issue #2 · Revisión del propietario: quitar el cable un momento y mirar los avisos (el camino «el navegador sabe que no hay red» no se probó)
+- [ ] Issue #3 · Revisión a ojo del propietario de las animaciones de descarga y de la vista previa
+- [ ] Issues #1–#6 · Comentar y cerrar en GitHub lo hecho (con el visto bueno del propietario; la #7 ya, 2026-12-04)
+- [ ] Memoria visible (~500 MB en RAM, objetivo 200): siguiente paso, carátulas por protocolo en vez de base64 (issue #1, punto 3)
+- [ ] Studio a 1024 px con el paramétrico abierto: las bandas necesitan barra de desplazamiento; ¿pasar el paramétrico debajo?
+- [ ] Beta 0.2 · Sprint 6: revisión a mano del propietario y Studio sin video como referencia ([[Pruebas - Sprint 6]])
+- [ ] Beta 0.2 · Rendimiento: el video 1080p pasa del presupuesto de GPU (+17 frente a +8; a 480p cabía): probar a bajar el repintado de la interfaz encima del video ([[Pruebas - Sprint 6]])
 - [ ] Beta 0.2 · Sprint 5: revisión a mano por el propietario (cada opción del panel en vivo; el destello con una canción densa, una suave y una con mucho grave) ([[Pruebas - Sprint 5]])
 - [ ] Beta 0.2 · Memoria: ~490 MB (objetivo 200 MB). Aplazado por el propietario (2026-11-21): «primero hagamos y luego pensamos en ahorrar» ([[Pruebas - Sprint 1]], issue #1)
 - [ ] Beta 0.2 · Medir CPU con la ventana cerrada a la bandeja de verdad y CPU sonando en Simple
@@ -19,12 +39,10 @@ tags: [enn, kanban, seguimiento]
 - [ ] Beta 0.2 · Radio: 30 minutos con la biblioteca real apuntando los saltos que chirrían (objetivo ≤ 1 de cada 15) ([[Pruebas - Sprint 3]])
 - [ ] Beta 0.2 · Etiquetas: «Pop latino» abarca casi todo el urbano en español (Deezer solo dice «Latin Music»). ¿Last.fm o reglas por artista? Pregunta al propietario
 - [ ] Beta 0.2 · Etiquetas: K-pop y títulos con mucho ruido sin etiquetas (10 de 111); limpiar más el título (Sprint 7)
-- [ ] Beta 0.2 · Motor: si se cambia el Fade a mitad de canción, el crossfade no encadena y la siguiente vuelve a empezar desde 0 ([#7](https://github.com/SaintChoppa/enn/issues/7), **Zaphkl, prioridad alta**; pruebas que fallan en la rama `fix/7-crossfade-fade-a-mitad`). La parte de la interfaz (contar la nueva como empezada) ya está, sin ver en marcha ([[Pruebas - Sprint 4]])
 - [ ] Beta 0.2 · Sprint 4: revisión a mano del movimiento por el propietario (tacto en su monitor, a velocidad normal y a cámara lenta; y al día siguiente)
+- [ ] Beta 0.2 · Rendimiento: el visualizador a pantalla completa gasta +8,5 puntos de CPU y +25 de GPU sobre no tener nada ([[Pruebas - Sprint 6]])
 - [ ] Beta 0.2 · Rendimiento: tarea de 71–93 ms en la primera entrada a Studio de cada sesión ([[Pruebas - Sprint 4]])
-- [ ] Beta 0.2 · Sprint 6 — Video de fondo ([[Sprint 6 - Video de fondo]])
-- [ ] Beta 0.2 · Sprint 7 — Estabilizar, empaquetar y lanzar ([[Sprint 7 - Beta]])
-- [ ] Auditoría de interfaz 2026-11-13 · ALTA: cajón del ecualizador cerrado enfocable con Tab (posible causa del +12 dB) → `inert` ([[Auditoría de interfaz 2026-11-13]])
+- [ ] Beta 0.2 · Sprint 7 — Estabilizar, empaquetar y lanzar ([[Sprint 7 - Beta]]): T1–T6 hechas; T7 en curso: instalación encima de la 0.1, revisión de código y prueba de 3 h hechas; seguridad hecha (2026-12-04); faltan 8 h (si el propietario la quiere), actualización real y matriz ([[Sprint 7 - Tareas]])
 - [ ] Logo: confirmar permiso o licencia del dibujo antes de publicar el repo (ADR #132)
 - [ ] Probar de oído la salida exclusiva tras la corrección del 2026-11-09 (archivos de 44,1 / 96 kHz)
 - [ ] Visualizador: revisión del propietario (difuminado, movimiento, sincronía del pulso con el golpe)
@@ -54,6 +72,31 @@ tags: [enn, kanban, seguimiento]
 
 ## Hecho
 
+- [x] Instalada la Enn con la revisión de código; la prueba pasa sobre la instalada sin tocar los datos (2026-12-05) ([[Pruebas - Sprint 7]])
+- [x] Revisión de todo el código: guardado de `insights.json` a la vez, silueta de artista, videos que no se pueden bajar, listas `.M3U`, restos y docs (2026-12-05) ([[Pruebas - Sprint 7]])
+- [x] Sprint 7, T7: revisión de seguridad, sin vulnerabilidades explotables (2026-12-04) ([[Pruebas - Sprint 7]])
+- [x] Issue #7 comentada y cerrada en GitHub (2026-12-04)
+- [x] Issue #7 · Comprobada en la Enn real: la prueba de reproducción sube el Fade a mitad y la siguiente entra con cruce (2 s); sin el arreglo, falla (2026-12-04) ([[Pruebas - Sprint 7]])
+- [x] Instalada la Enn con la prueba de reproducción y la migración de escuchas arregladas; la prueba pasa sobre la instalada sin tocar los datos (2026-12-04) ([[Pruebas - Sprint 7]])
+- [x] Escuchas: la migración a id de YouTube ya no le quita la clave a la misma canción en otro formato sin id (2026-12-04) ([[Pruebas - Sprint 7]])
+- [x] Pruebas: `--bench-play` apaga radio y repetición mientras mide y no cuenta escuchas; pasa (2026-12-04) ([[Pruebas - Sprint 7]])
+- [x] Audio: decodificado por adelantado en un hilo, MMCSS, umbral de corte según la cola del dispositivo y búsqueda exacta (2026-12-04) ([[Pruebas - Sprint 7]])
+- [x] Audio: leído el registro de cortes tras 6 h con la Enn reinstalada (2026-12-04) ([[Pruebas - Sprint 7]])
+- [x] Reinstalada la Enn del propietario con la revisión de código, el doble clic y los cortes al registro (2026-12-02) ([[Pruebas - Sprint 7]])
+- [x] Audio: cada corte va al registro con su hora, lo que duró y si fue esperando al motor o pintando (`perf.rs`, anillo de atómicos y un hilo que lo vuelca cada 2 s) ([[Pruebas - Sprint 7]])
+- [x] Sprint 7 · T6 Licencias y documentación: `ui/licenses/`, «Ver licencias», uso responsable, README, CHANGELOG ([[Pruebas - Sprint 7]])
+- [x] Sprint 7 · T5 Empaquetado y actualizaciones: 0.2.0-beta.1, NSIS por usuario, actualizador firmado, `release.yml` ([[Pruebas - Sprint 7]])
+
+- [x] Sprint 7 · T4 Primer uso y paso desde la 0.1: bienvenida, novedades, copia en `Respaldo 0.1/` y avance del análisis ([[Pruebas - Sprint 7]])
+
+- [x] Issue #2 · Prueba sin conexión (cortafuegos solo para Enn): 9 casos, 5 fallos arreglados, entre ellos el video marcado «no tiene» 7 días ([[Pruebas - Ronda de pulido 2026-11-26]])
+
+- [x] 2026-11-26 — **Ronda de pulido**: solapes arreglados en 3 tamaños, avisos nuevos, colecciones con orden y géneros reales, video de la siguiente por adelantado, issues #7, #6 y #1 (bandeja) ([[Pruebas - Ronda de pulido 2026-11-26]])
+- [x] 2026-11-26 — Auditoría de interfaz: n.º 1 (`inert`, ya estaba) y n.º 2 (resuelto por `modeswitch.js` del Sprint 4)
+- [x] 2026-11-25 — **Beta 0.2 · Sprint 6 hecho** (falta la revisión del propietario): video de cada canción de fondo (1080p, sincronizado o de ambiente), portada viva, cruce entre canciones, tope de espacio, borrado con la canción, reintentos, conexión medida, Ajustes y menú de la canción ([[Pruebas - Sprint 6]])
+- [x] 2026-11-25 — Arreglo: cerrar Enn ya no pasa a la siguiente canción (cerrar pausa; la interfaz solo avanza con un final de verdad) ([[Registro de cambios]])
+- [x] 2026-11-25 — Beta 0.2 · Sprint 6, T2: qué video corresponde a cada canción (75 % de la biblioteca con video, 57 % sincronizado) ([[Pruebas - Sprint 6]])
+- [x] 2026-11-25 — Beta 0.2 · Sprint 6, T1: prueba corta del video de fondo (CPU +0,2; GPU +6–9; ahorra frente al visualizador) ([[Pruebas - Sprint 6]])
 **Complete**
 - [x] 2026-11-24 — **Beta 0.2 · Sprint 5 hecho** (falta la revisión a mano del propietario): preferencias en `prefs.json` con copia síncrona, panel «Personalizar» construido desde el esquema (botón con el logo, solo Simple), cada opción con su efecto, destello de bordes con limitador (≤ 3/s, sin coste medible) ([[Pruebas - Sprint 5]])
 - [x] 2026-11-21 — **Beta 0.2 · Sprint 4 hecho** (falta la revisión a mano del propietario): rebote «suave» configurable, movimiento en controles y listas, ola de color según la causa, Simple ↔ Studio con elementos compartidos y sin cuelgues (auditoría n.º 2), Mínimas sin desplazamientos; percentil 95 de 5–10 ms a 1366×768 ([[Pruebas - Sprint 4]])

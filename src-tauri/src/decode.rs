@@ -9,7 +9,7 @@ use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{Metadata, MetadataOptions};
 use symphonia::core::probe::Hint;
-use symphonia::core::units::Time;
+use symphonia::core::units::{Time, TimeBase};
 use symphonia::default::{get_codecs, get_probe};
 
 pub const SUPPORTED_EXT: &[&str] = &[
@@ -44,8 +44,17 @@ pub struct Decoder {
     /// Profundidad de bits declarada por el contenedor/códec (None si el
     /// formato no la expone, p. ej. muchos códecs con pérdida por VBR puro).
     pub bits_per_sample: Option<u32>,
+    /// Tamaño del archivo, leído al abrir (para la tasa de bits media: así el
+    /// motor no toca el disco desde la llamada de audio).
+    pub file_bytes: Option<u64>,
     pub eof: bool,
     pub served_frames: u64,
+    /// Base de tiempo de la pista (para pasar marcas de tiempo a frames).
+    time_base: Option<TimeBase>,
+    /// Frames que sobran al principio tras una búsqueda: el lector salta al
+    /// principio del paquete que la contiene y hay que descartar hasta el
+    /// punto pedido (2026-12-04: antes sonaba hasta un paquete de más).
+    skip_frames: u64,
     leftover: Vec<f32>,
     sbuf: Option<SampleBuffer<f32>>,
 }
@@ -98,6 +107,7 @@ fn time_from_secs(secs: f64) -> Time {
 impl Decoder {
     pub fn open(path: &Path) -> Result<(Decoder, Opened), OpenError> {
         let file = File::open(path).map_err(OpenError::Io)?;
+        let file_bytes = file.metadata().ok().map(|m| m.len());
         let mut hint = Hint::new();
         if let Some(e) = ext_of(path) {
             hint.with_extension(&e);
@@ -120,6 +130,7 @@ impl Decoder {
             .sample_rate
             .ok_or_else(|| OpenError::Unsupported("sin tasa de muestreo".into()))?;
         let n_frames = params.n_frames;
+        let time_base = params.time_base;
         let bits_per_sample = params.bits_per_sample.or(params.bits_per_coded_sample);
         let decoder = get_codecs()
             .make(params, &DecoderOptions::default())
@@ -134,8 +145,11 @@ impl Decoder {
             sample_rate,
             n_frames,
             bits_per_sample,
+            file_bytes,
             eof: false,
             served_frames: 0,
+            time_base,
+            skip_frames: 0,
             leftover: Vec::new(),
             sbuf: None,
         };
@@ -154,19 +168,39 @@ impl Decoder {
         if let Some(dur) = self.duration() {
             s = s.min(dur);
         }
+        self.eof = false;
+        if self.seek_exact(s) {
+            self.served_frames = (s * self.sample_rate as f64) as u64;
+            Some(s)
+        } else {
+            None
+        }
+    }
+
+    /// Busca `secs` con precisión de muestra: el lector deja el paquete que
+    /// contiene el punto y aquí se apunta cuánto descartar de él. Reinicia el
+    /// decodificador, como pide Symphonia tras buscar.
+    fn seek_exact(&mut self, secs: f64) -> bool {
         let to = SeekTo::Time {
-            time: time_from_secs(s),
+            time: time_from_secs(secs),
             track_id: Some(self.track_id),
         };
-        let r = self.format.seek(SeekMode::Accurate, to);
         self.leftover.clear();
-        self.eof = false;
-        match r {
-            Ok(_) => {
-                self.served_frames = (s * self.sample_rate as f64) as u64;
-                Some(s)
+        self.skip_frames = 0;
+        match self.format.seek(SeekMode::Accurate, to) {
+            Ok(done) => {
+                self.decoder.reset();
+                let delta = done.required_ts.saturating_sub(done.actual_ts);
+                self.skip_frames = match self.time_base {
+                    Some(tb) if tb.denom > 0 => {
+                        (delta as u128 * tb.numer as u128 * self.sample_rate as u128
+                            / tb.denom as u128) as u64
+                    }
+                    _ => delta,
+                };
+                true
             }
-            Err(_) => None,
+            Err(_) => false,
         }
     }
 
@@ -267,20 +301,22 @@ impl Decoder {
                     [l, r]
                 })
                 .collect::<Vec<f32>>();
+            let mut stereo = stereo;
+            if self.skip_frames > 0 {
+                let k = (self.skip_frames as usize).min(stereo.len() / 2);
+                stereo.drain(..k * 2);
+                self.skip_frames -= k as u64;
+                if stereo.is_empty() {
+                    continue;
+                }
+            }
             self.leftover = stereo;
             return Ok(true);
         }
     }
 
     fn reset_pos(&mut self) {
-        let _ = self.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time: time_from_secs(self.served_frames as f64 / self.sample_rate as f64),
-                track_id: Some(self.track_id),
-            },
-        );
-        self.leftover.clear();
+        let _ = self.seek_exact(self.served_frames as f64 / self.sample_rate as f64);
     }
 }
 

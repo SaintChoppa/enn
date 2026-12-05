@@ -96,6 +96,27 @@ pub fn song_key(path: &str, yt_id: Option<&str>) -> String {
     format!("f:{stem}")
 }
 
+/// Claves que pasan de la ruta al id de YouTube: `(vieja, nueva)` por cada
+/// pista con id. Se salta la vieja si otra pista **sin** id la sigue usando
+/// (la misma canción en dos formatos, una con id y otra sin él): si no, cada
+/// arranque le quitaba sus datos a la que no tiene id y la volvía a analizar
+/// (2026-12-04: `Girls - aespa` en FLAC y MP3, 25 arranques seguidos).
+pub fn id_migrations<'a>(tracks: &[(&'a str, Option<&'a str>)]) -> Vec<(String, String)> {
+    let in_use: std::collections::HashSet<String> = tracks
+        .iter()
+        .filter(|(_, id)| id.filter(|s| !s.is_empty()).is_none())
+        .map(|(p, _)| song_key(p, None))
+        .collect();
+    tracks
+        .iter()
+        .filter_map(|(p, id)| {
+            let id = id.filter(|s| !s.is_empty())?;
+            let old = song_key(p, None);
+            (!in_use.contains(&old)).then(|| (old, song_key(p, Some(id))))
+        })
+        .collect()
+}
+
 /// ¿Dejarla en `pos` de `dur` es un salto?
 pub fn is_skip(pos: f64, dur: f64) -> bool {
     pos < SKIP_SECS || (dur > 0.0 && pos < dur * SKIP_FRAC)
@@ -113,6 +134,15 @@ impl Insights {
         if *v == 0 {
             row.remove(to);
         }
+    }
+
+    /// BPM de una canción (lo trajo Deezer en el Sprint 3), si es creíble
+    /// (40–250). Lo usa el destello de bordes para ir al compás.
+    pub fn bpm(&self, key: &str) -> Option<f32> {
+        self.songs
+            .get(key)
+            .and_then(|s| s.bpm)
+            .filter(|b| b.is_finite() && (40.0..=250.0).contains(b))
     }
 
     /// Empieza a sonar `key`. `manual`: la eligió el usuario (no la cola ni la radio).
@@ -338,16 +368,138 @@ impl Insights {
 
     /// Guarda de forma atómica; la versión anterior queda en `.bak`.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        // copia y guardado juntos: otro guardado no se cuela entre los dos
+        let _g = crate::fsutil::write_guard();
         if path.is_file() {
             let _ = std::fs::copy(path, backup_of(path));
         }
-        let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        crate::fsutil::write_atomic(path, &json)
+        crate::fsutil::write_atomic_locked(path, &json)
+    }
+}
+
+/// Género principal de una canción para la vista Géneros (2026-11-26): la
+/// familia con más peso de las que se saben (etiquetas del Sprint 3); si no
+/// hay, la etiqueta del archivo, salvo las que no dicen nada («Music»). Vacío:
+/// «Sin género».
+pub fn main_genre(
+    tags: &[(String, f32)],
+    file_genre: &str,
+    tax: &crate::taxonomy::Taxonomy,
+) -> String {
+    let best = tags
+        .iter()
+        .filter(|(f, w)| !f.is_empty() && w.is_finite())
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)));
+    if let Some((f, _)) = best {
+        return tax.label(f);
+    }
+    let g = file_genre.trim();
+    if g.is_empty() || tax.is_blacklisted(g) {
+        String::new()
+    } else {
+        g.to_string()
     }
 }
 
 fn backup_of(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.bak", path.display()))
+}
+
+#[cfg(test)]
+mod tests_migrate {
+    use super::*;
+
+    #[test]
+    fn no_le_quita_la_clave_a_otra_pista_que_aun_la_usa() {
+        let tracks = [
+            (r"C:\M\Girls - aespa.flac", Some("MBbqqWqLPlI")),
+            (r"C:\M\Girls - aespa.mp3", None),
+            (r"C:\M\Otra.m4a", Some("abcdefghijk")),
+            (r"C:\M\Sin id.mp3", None),
+        ];
+        let m = id_migrations(&tracks);
+        // la de aespa se queda (la MP3 sin id sigue usando su clave); la otra pasa
+        assert_eq!(
+            m,
+            vec![("f:c:/m/otra".to_string(), "yt:abcdefghijk".to_string())]
+        );
+        // aplicada una vez, ya no queda nada que mover
+        let mut s = Insights::default();
+        s.on_start("f:c:/m/otra", 100.0, true, 10);
+        for (o, n) in &m {
+            s.rekey(o, n);
+        }
+        assert!(s.songs.contains_key("yt:abcdefghijk"));
+        assert!(id_migrations(&tracks)
+            .iter()
+            .all(|(o, _)| !s.songs.contains_key(o)));
+    }
+}
+
+#[cfg(test)]
+mod tests_genre {
+    use super::*;
+
+    #[test]
+    fn genero_principal_el_de_mas_peso_con_su_nombre() {
+        let tax = crate::taxonomy::get();
+        let tags = vec![("pop".to_string(), 0.4), ("hip-hop".to_string(), 0.9)];
+        let g = main_genre(&tags, "Music", tax);
+        assert_eq!(g, tax.label("hip-hop"));
+        assert!(!g.is_empty());
+    }
+
+    #[test]
+    fn sin_etiquetas_vale_el_archivo_salvo_si_no_dice_nada() {
+        let tax = crate::taxonomy::get();
+        assert_eq!(main_genre(&[], "Synthwave", tax), "Synthwave");
+        assert_eq!(main_genre(&[], "Music", tax), "");
+        assert_eq!(main_genre(&[], "  ", tax), "");
+    }
+}
+
+#[cfg(test)]
+mod tests_bpm {
+    use super::*;
+
+    #[test]
+    fn bpm_solo_si_es_creible() {
+        let mut d = Insights::default();
+        d.songs.insert(
+            "a".into(),
+            SongStats {
+                bpm: Some(128.0),
+                ..Default::default()
+            },
+        );
+        d.songs.insert(
+            "b".into(),
+            SongStats {
+                bpm: Some(0.0),
+                ..Default::default()
+            },
+        );
+        d.songs.insert(
+            "c".into(),
+            SongStats {
+                bpm: Some(900.0),
+                ..Default::default()
+            },
+        );
+        d.songs.insert(
+            "d".into(),
+            SongStats {
+                bpm: Some(f32::NAN),
+                ..Default::default()
+            },
+        );
+        d.songs.insert("e".into(), SongStats::default());
+        assert_eq!(d.bpm("a"), Some(128.0));
+        for k in ["b", "c", "d", "e", "no-existe"] {
+            assert_eq!(d.bpm(k), None, "{k}");
+        }
+    }
 }
 
 #[cfg(test)]

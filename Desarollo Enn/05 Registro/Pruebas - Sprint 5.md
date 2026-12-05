@@ -54,6 +54,23 @@ Diseño en [[Sprint 5 - Personalización]]; reparto y decisiones en [[Sprint 5 -
 - **Almacén local borrado** (T1): el arranque con los valores por defecto habría pisado las preferencias guardadas en el motor; ahora gana el motor y la app se recarga una vez.
 - **Primera apertura del panel** (T6): ver arriba.
 
+## Después del cierre: el destello al compás (2026-11-24)
+
+A petición del propietario, el destello va ahora a cada pulso de la canción (BPM de Deezer o estimado de los graves; los golpes de graves colocan el pulso). Medido en Enn real:
+
+| Canción | Tempo | Pulso | Resultado |
+|---|---|---|---|
+| «GUARAPEATE» (Torrente) | 87 BPM (Deezer) | 690 ms | 31 destellos en 20 s (29 serían exactos; dos de más al reengancharse), hueco mínimo 526 ms, máx. 2/s |
+| «K» (underaiki) | 97 BPM (Deezer) | 621 ms | enganchado a los 1,4 s de empezar la canción |
+
+Tiempo por fotograma con el destello al compás: p95 5,1 ms (igual que sin él). 95 de las 112 canciones tienen BPM; las otras 17 lo estiman de los graves (probado solo en las pruebas automáticas, no con una canción real sin BPM).
+
+## Después del cierre: volumen, destello al 10 % y del color (2026-11-24)
+
+- **Volumen**: barra perceptiva (`ui/volume.js`), tope del motor +18 dB y limitador por encima del 100 % (`player.rs`). Probado con pruebas automáticas (5 de interfaz, 2 de Rust). **Sin comprobar de oído**.
+- **Destello**: de fábrica al 10 %; en Enn real tu `prefs.json` pasó de 40 a 10 al arrancar. El color es ahora el de la canción (plata en pausa).
+- **Botones y barras**: de tres estilos propuestos (A Minimal, B Cápsula, C Estudio), el propietario eligió el A, con los bordes de los botones del color de la canción. Aplicado y visto en el navegador de pruebas (Simple y Studio) y en Enn real sonando; la onda bajo la barra de posición se quita.
+
 ## Pendiente que pasa a otros sprints
 
 | Tema | Por qué | A dónde |

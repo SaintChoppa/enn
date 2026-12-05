@@ -1,0 +1,144 @@
+# Publicar beta (Sprint 7, T5).
+#
+# Se lanza al subir una etiqueta `v*` (p. ej. `v0.2.0-beta.1`) o a mano.
+# 1. Puertas (las de ci.yml).
+# 2. Instalador NSIS por usuario + firma de la actualización (claves propias).
+# 3. Si SignPath está configurado (variable SIGNPATH_ORGANIZATION_ID), firma
+#    el instalador y vuelve a firmar la actualización sobre el ejecutable ya
+#    firmado (la firma de la actualización va sobre los bytes finales).
+# 4. Publicación *pre-release* con el instalador, su `.sig` y `latest.json`; y
+#    `latest.json` también en la publicación fija `canal-beta`, que es la que
+#    lee el actualizador (las *pre-release* no salen en «latest» de GitHub).
+#
+# Sin SignPath, la publicación queda en BORRADOR: el propietario decide si sale
+# sin firma. Mientras el permiso del logo (ADR 132) no esté confirmado, no se
+# publica.
+#
+# Secretos: TAURI_SIGNING_PRIVATE_KEY (contenido de enn-updater.key),
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD (vacío si la clave no tiene) y, con
+# SignPath, SIGNPATH_API_TOKEN. Variables: SIGNPATH_ORGANIZATION_ID,
+# SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG.
+name: Publicar beta
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Versión
+        id: ver
+        shell: bash
+        run: |
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$v" ]; then
+            echo "La etiqueta ${GITHUB_REF_NAME} no coincide con la versión $v" >&2
+            exit 1
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Falta el secreto TAURI_SIGNING_PRIVATE_KEY" >&2
+            exit 1
+          fi
+
+      - name: Puertas
+        shell: bash
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          cd src-tauri
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      # build.rs baja yt-dlp y ffmpeg (los sidecars) en Windows
+      - name: Instalador y firma de la actualización
+        run: npx tauri build
+
+      - name: Localizar el instalador
+        id: exe
+        shell: bash
+        run: |
+          exe="src-tauri/target/release/bundle/nsis/Enn_${{ steps.ver.outputs.version }}_x64-setup.exe"
+          test -f "$exe"
+          test -f "$exe.sig"
+          echo "path=$exe" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$exe")" >> "$GITHUB_OUTPUT"
+
+      - name: Subir sin firmar (para SignPath)
+        id: unsigned
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: instalador-sin-firmar
+          path: ${{ steps.exe.outputs.path }}
+
+      - name: Firmar con SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Volver a firmar la actualización sobre el instalador firmado
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: bash
+        run: |
+          cp "signed/${{ steps.exe.outputs.name }}" "${{ steps.exe.outputs.path }}"
+          rm -f "${{ steps.exe.outputs.path }}.sig"
+          npx tauri signer sign "${{ steps.exe.outputs.path }}"
+          test -f "${{ steps.exe.outputs.path }}.sig"
+
+      - name: latest.json
+        shell: bash
+        run: |
+          url="https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/${{ steps.exe.outputs.name }}"
+          node scripts/latest-json.mjs "${{ steps.ver.outputs.version }}" "${{ steps.exe.outputs.path }}" "${{ steps.exe.outputs.path }}.sig" "$url" CHANGELOG.md > latest.json
+          cat latest.json
+
+      - name: Publicar
+        shell: bash
+        run: |
+          tag="${{ steps.ver.outputs.tag }}"
+          draft=""
+          if [ -z "${{ vars.SIGNPATH_ORGANIZATION_ID }}" ]; then draft="--draft"; fi
+          # las notas, a un archivo: gh.exe (nativo de Windows) no puede abrir
+          # la ruta /dev/fd de una sustitución de procesos de bash
+          node --input-type=module -e "import {changelogSection} from './scripts/latest-json.mjs'; import {readFileSync} from 'node:fs'; console.log(changelogSection(readFileSync('CHANGELOG.md','utf8'), '${{ steps.ver.outputs.version }}') || 'Beta de Enn.')" > release-notes.md
+          gh release create "$tag" $draft --prerelease --title "Enn ${{ steps.ver.outputs.version }}" \
+            --notes-file release-notes.md \
+            "${{ steps.exe.outputs.path }}" "${{ steps.exe.outputs.path }}.sig" latest.json
+          # el canal solo se mueve con una publicación de verdad (no en borrador)
+          if [ -z "$draft" ]; then
+            gh release view canal-beta >/dev/null 2>&1 || \
+              gh release create canal-beta --prerelease --title "Canal beta" \
+                --notes "Publicación fija que lee el actualizador de Enn. No la borres."
+            gh release upload canal-beta latest.json --clobber
+          fi

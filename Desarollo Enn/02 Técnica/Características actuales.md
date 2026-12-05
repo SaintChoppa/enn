@@ -1,7 +1,7 @@
 ---
 resumen: Inventario por área de lo que la app hace hoy; ⚠ marca lo documentado que no existe en el código.
 estado: vivo
-actualizado: 2026-11-09
+actualizado: 2026-12-02
 tags: [enn, funciones]
 ---
 
@@ -23,7 +23,7 @@ detalle en [[Roadmap]] y en [[Decisiones de desarrollo]].
 | Cadena DSP | EQ gráfico 10 bandas → 4 bandas paramétricas libres (f/Q/ganancia) → graves/agudos → balance → ReplayGain → ganancia por pista → fundidos in/out |
 | Resampler | Polifásico sinc Blackman 64 taps × 256 fases, camino rápido 1:1 |
 | ReplayGain | EBU R128 (K-weighting, doble puerta), referencia −18 LUFS, análisis en segundo plano con progreso; **modo por álbum** opcional (media del disco, conserva la dinámica) |
-| Analizador | Espectro de 48 bandas log (FFT propia) en el mezclador; waveform de 240 bins en la barra de progreso |
+| Analizador | Espectro de 48 bandas log (FFT propia) en el mezclador. La onda bajo la barra de progreso se quitó con el estilo «Minimal» (B7); el comando `waveform` sigue en el motor, sin uso |
 | Presets EQ | Rock, Pop, Clásica, Bajos+, Voz, Agudos+, Plano |
 | Fade / Crossfade | Fundidos de entrada y salida 0–12 s + **crossfade solapado real equal-power** entre pistas de la cola (doble tubería en el motor) |
 | Ganancia por pista | Ajuste dB relativo recordado por archivo, combinado con ReplayGain |
@@ -113,3 +113,18 @@ detalle en [[Roadmap]] y en [[Decisiones de desarrollo]].
 
 - Config dir (o `Enn Data` en modo portable con `Enn.portable`): biblioteca, settings (mezclador + paramétrico + exclusiva + RG), carpeta de descargas, playlists, caché de carátulas y waveforms
 - localStorage: cola, modos, radio, historial, ganancias por pista
+
+## Beta 0.2 (al día el 2026-12-02)
+
+Resumen de lo nuevo; las novedades que ve el usuario están en `CHANGELOG.md`.
+
+- **Simple y Studio**, con cambio instantáneo y movimiento en toda la interfaz.
+- **Descargas dentro de Enn**: buscador de YouTube Music, vista previa de 10 s, álbumes enteros, varias a la vez, sin conexión con avisos y reintento solo.
+- **Radio y recomendaciones** con la biblioteca propia; géneros reales.
+- **Colecciones** con orden: Artistas, Álbumes, Géneros, Por año y Actividad.
+- **Personalizar**: color de la carátula, fondo (video, Traza, Cinta, ninguno), destello de bordes, movimiento.
+- **Video de fondo** por canción (y el de la siguiente por adelantado), o portada viva.
+- **Primer uso** con «Lo que usa internet»; **novedades** y copia de los datos al venir de la 0.1.
+- **Actualizaciones** firmadas con «Reiniciar para actualizar»; «Actualizar el descargador solo» en Ajustes.
+- **Acerca de**: versión, actualizaciones, «Copiar diagnóstico» y **licencias** (herramientas, fuente, 338 bibliotecas de Rust, GPL-3.0, OFL 1.1, MIT).
+- **Uso responsable**: aviso fijo en Descargas.

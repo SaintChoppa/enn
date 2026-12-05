@@ -516,10 +516,20 @@ pub fn artist_photo(name: &str) -> Result<Option<String>, String> {
             .map(|r| norm(run_text(r)))
             .unwrap_or_default();
         if title == want {
-            return Ok(thumb_of(it).map(|u| resize_thumb(&u, 240)));
+            return Ok(thumb_of(it)
+                .filter(|u| !is_placeholder_avatar(u))
+                .map(|u| resize_thumb(&u, 240)));
         }
     }
     Ok(None)
+}
+
+/// Silueta genérica que YouTube Music da a los artistas sin foto
+/// (`www.gstatic.com/…/artist_avatar@1200.png`): no es una foto, y la CSP no
+/// deja cargar `gstatic.com`, así que salía rota en vez de la carátula
+/// (registro, 2026-11-26).
+fn is_placeholder_avatar(url: &str) -> bool {
+    url.contains("gstatic.com/") || url.contains("/artist_avatar")
 }
 
 /// Canciones de un álbum de YouTube Music.
@@ -589,6 +599,16 @@ pub fn album(browse_id: &str) -> Result<AlbumDetail, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_silueta_sin_foto_no_cuenta_como_foto() {
+        assert!(is_placeholder_avatar(
+            "https://www.gstatic.com/youtube/media/ytm/images/artist_avatar@1200.png"
+        ));
+        assert!(!is_placeholder_avatar(
+            "https://yt3.googleusercontent.com/abc=w120-h120-l90-rj"
+        ));
+    }
 
     fn song_item(title: &str, artist: &str, album: &str, dur: &str, id: &str) -> Value {
         json!({

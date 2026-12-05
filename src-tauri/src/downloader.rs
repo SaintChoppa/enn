@@ -595,6 +595,12 @@ impl Downloader {
                 Err(e) => {
                     t.state = DownloadState::Error;
                     t.error = Some(e.clone());
+                    if !e.contains("cancelad") {
+                        crate::player::log_warn(&format!(
+                            "descarga «{}»: {e}",
+                            t.title.as_deref().unwrap_or("?")
+                        ));
+                    }
                 }
             }
         });
@@ -692,7 +698,7 @@ impl Downloader {
         // a que el trabajador llegue a hacerlo
         let ids: Vec<u64> = self.partials.lock().unwrap().keys().copied().collect();
         for id in ids {
-            self.clean_partial(id);
+            self.clean_partial(id, false);
         }
     }
 
@@ -719,7 +725,9 @@ impl Downloader {
     }
 
     /// Borra lo que dejó a medias la descarga `id` (cancelada o cortada al salir).
-    fn clean_partial(&self, id: u64) {
+    /// `keep_audio`: deja el audio ya convertido (una descarga que falló
+    /// después, p. ej. al incrustar la carátula, no pierde la canción).
+    fn clean_partial(&self, id: u64, keep_audio: bool) {
         let info = self.partials.lock().unwrap().get(&id).cloned();
         if let Some(Partial {
             dir,
@@ -728,6 +736,9 @@ impl Downloader {
         }) = info
         {
             for f in partial_files(&dir, &stem, &before) {
+                if keep_audio && is_finished_audio(&f, &stem) {
+                    continue;
+                }
                 remove_soon(&f);
             }
         }
@@ -758,8 +769,17 @@ impl Downloader {
         // solo se borra si de verdad no terminó: un «cancelar» pulsado justo
         // después de acabar no debe llevarse el archivo bueno
         let cancelled = self.is_cancelled(id);
-        if result.is_err() && cancelled {
-            self.clean_partial(id);
+        // prueba sin conexión (2026-11-26): una descarga cortada por la red
+        // dejaba la miniatura y el `.part` en la carpeta de música; ahora se
+        // limpia siempre que falla, salvo si va a reintentarse sola (429)
+        let will_retry = result
+            .as_ref()
+            .err()
+            .is_some_and(|e| !cancelled && is_rate_limited(e) && job.attempts < RATE_RETRIES);
+        if result.is_err() && !will_retry {
+            // cancelada: fuera todo; fallida: fuera los restos, el audio que ya
+            // estuviera convertido se queda
+            self.clean_partial(id, !cancelled);
         } else {
             self.drop_partial(id);
         }
@@ -1382,6 +1402,22 @@ fn partial_files(dir: &Path, stem: &str, before: &HashSet<std::ffi::OsString>) -
         .collect()
 }
 
+/// ¿`p` es el audio terminado de la descarga (`<nombre>.m4a`, `.mp3`, `.flac`,
+/// `.opus`, `.ogg`, `.wav`), no un resto (`.part`, `.temp.m4a`, `.webm`, la
+/// miniatura…)?
+fn is_finished_audio(p: &Path, stem: &str) -> bool {
+    let Some(name) = p.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return false;
+    };
+    let Some(ext) = name.strip_prefix(&format!("{stem}.")) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "m4a" | "mp3" | "flac" | "opus" | "ogg" | "wav"
+    )
+}
+
 /// Borra `p`; en Windows el proceso recién matado puede tardar unos
 /// milisegundos en soltar el archivo, así que se reintenta un segundo.
 fn remove_soon(p: &Path) {
@@ -1454,6 +1490,24 @@ mod tests {
                 "Mr. Brightside - The Killers.webm.ytdl",
             ]
         );
+    }
+
+    #[test]
+    fn al_fallar_se_queda_el_audio_ya_convertido() {
+        let stem = "Mr. Brightside - The Killers";
+        let keep = |n: &str| is_finished_audio(Path::new(&format!(r"C:\m\{n}")), stem);
+        assert!(keep("Mr. Brightside - The Killers.flac"));
+        assert!(keep("Mr. Brightside - The Killers.M4A"));
+        for junk in [
+            "Mr. Brightside - The Killers.webm.part",
+            "Mr. Brightside - The Killers.temp.m4a",
+            "Mr. Brightside - The Killers.jpg",
+            "Mr. Brightside - The Killers.webm",
+            "Mr. Brightside - The Killers.f251.webm",
+            "Otra - Autor.m4a",
+        ] {
+            assert!(!keep(junk), "{junk}");
+        }
     }
 
     #[test]

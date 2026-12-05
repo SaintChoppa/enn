@@ -1,0 +1,56 @@
+Enn — herramientas, fuentes y servicios de terceros
+====================================================
+
+Enn se distribuye con licencia MIT (ENN-MIT.txt). Junto al programa van dos
+herramientas que se ejecutan como programas aparte (Enn las llama; no están
+enlazadas dentro de Enn), una fuente tipográfica y las bibliotecas de Rust
+listadas en THIRD-PARTY.txt.
+
+
+yt-dlp
+------
+Descargador de audio y video. Licencia: The Unlicense (dominio público).
+https://github.com/yt-dlp/yt-dlp
+El ejecutable oficial para Windows incluye Python y otras bibliotecas, cada una
+con su licencia: https://github.com/yt-dlp/yt-dlp/blob/master/THIRD_PARTY_LICENSES.txt
+Enn lo actualiza solo una vez por semana desde las publicaciones oficiales,
+comprobando su suma SHA-256 (se puede apagar en Ajustes).
+
+
+FFmpeg
+------
+Conversión de audio, cortes de la vista previa y comprobación de los videos.
+Compilación «essentials» de gyan.dev (https://www.gyan.dev/ffmpeg/builds/),
+configurada con --enable-gpl --enable-version3: se distribuye bajo la
+GNU General Public License, versión 3 (texto completo en GPL-3.0.txt).
+
+FFmpeg es un proyecto de los desarrolladores de FFmpeg (https://ffmpeg.org).
+Código fuente: https://ffmpeg.org/download.html y, para cada compilación de
+gyan.dev, el enlace «source» de su página de publicaciones. Si no puedes
+conseguirlo así, abre una incidencia en el repositorio de Enn y te lo damos.
+
+
+IBM Plex Sans
+-------------
+Fuente de la interfaz. Copyright © 2017 IBM Corp., con el nombre de fuente
+reservado «Plex». Licencia: SIL Open Font License, versión 1.1.
+https://github.com/IBM/plex · https://openfontlicense.org
+
+
+Servicios que Enn consulta (solo si está encendido «Datos de las canciones»)
+---------------------------------------------------------------------------
+- Deezer (API pública): género y tempo. https://developers.deezer.com
+- iTunes Search API de Apple: género. https://performance-partners.apple.com/search-api
+- YouTube Music: géneros, búsqueda y vista previa. https://music.youtube.com
+- Last.fm (opcional, con tu propia clave): etiquetas. Datos de Last.fm,
+  https://www.last.fm («Powered by Audioscrobbler»).
+
+Enn envía solo el artista y el título (o el id de YouTube). No usa cuentas ni
+envía nada sobre ti.
+
+
+Uso responsable
+---------------
+Las descargas son para contenido que tienes derecho a descargar: lo tuyo, lo
+que su autor permite bajar o lo que la ley de tu país autoriza para uso
+personal. Respeta los términos de cada servicio.

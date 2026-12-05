@@ -113,7 +113,50 @@ pub fn raise_audio_thread() {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     }
+    register_pro_audio();
 }
+
+/// Apunta el hilo que llama en el planificador multimedia de Windows (MMCSS,
+/// tarea «Pro Audio»), como los reproductores y estudios de audio: Windows le
+/// da prioridad de tiempo real y no lo aparta por trabajo normal del sistema.
+/// Una vez por hilo; las siguientes llamadas no hacen nada (sin reservar).
+#[cfg(target_os = "windows")]
+pub fn register_pro_audio() {
+    use std::cell::Cell;
+    use windows::core::w;
+    use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+    thread_local! {
+        static DONE: Cell<bool> = const { Cell::new(false) };
+    }
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    let mut task = 0u32;
+    // SAFETY: cadena constante y un u32 nuestro; solo afecta al hilo actual.
+    // Si el servicio no está (Windows recortado), se sigue con la prioridad
+    // de tiempo crítico que ya tiene.
+    let ok = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) }.is_ok();
+    crate::perf::set_mmcss(ok);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn register_pro_audio() {}
+
+/// Hilo que decodifica por delante (`ahead.rs`): por encima de lo normal, para
+/// que un pico de trabajo del equipo no lo deje sin tiempo.
+#[cfg(target_os = "windows")]
+pub fn raise_decode_thread() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    // SAFETY: igual que arriba, solo actúa sobre el hilo actual.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn raise_decode_thread() {}
 
 #[cfg(test)]
 mod tests {

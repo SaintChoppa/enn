@@ -39,20 +39,18 @@ pub fn list(lib_dir: &str) -> Vec<PlaylistMeta> {
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let p = e.path();
-            match p.extension().and_then(|x| x.to_str()) {
-                Some("m3u8") | Some("m3u") => {
-                    let name = p
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    let count = count_lines(&p);
-                    out.push(PlaylistMeta {
-                        name,
-                        path: p.to_string_lossy().to_string(),
-                        count,
-                    });
-                }
-                _ => {}
+            // como `write_m3u`: «Lista.M3U» también cuenta
+            if crate::library::is_playlist_path(&p) {
+                let name = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let count = count_lines(&p);
+                out.push(PlaylistMeta {
+                    name,
+                    path: p.to_string_lossy().to_string(),
+                    count,
+                });
             }
         }
     }

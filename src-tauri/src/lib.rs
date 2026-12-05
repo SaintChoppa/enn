@@ -1,8 +1,10 @@
 // el enlazador de MSVC emite una nota informativa al crear enn_lib.dll: no es código muerto
 #![allow(linker_messages)]
 
+mod ahead;
 mod art;
 mod decode;
+mod diag;
 mod downloader;
 mod dsp;
 mod enrich;
@@ -14,7 +16,9 @@ mod fsutil;
 mod insights;
 mod jobs;
 mod library;
+mod logfile;
 mod media_keys;
+mod migrate;
 mod perf;
 mod player;
 mod plstores;
@@ -24,6 +28,10 @@ mod radio;
 mod rg;
 mod taxonomy;
 mod tools;
+mod updates;
+mod video;
+mod video_match;
+mod video_store;
 mod viz;
 mod waves;
 mod ytmusic;
@@ -75,6 +83,9 @@ pub struct Settings {
     pub enrich_online: bool,
     /// clave de Last.fm (opcional; vacía = sin Last.fm)
     pub lastfm_key: String,
+    /// «Actualizar el descargador solo» (Sprint 7, T4; encendido de fábrica):
+    /// apagado, yt-dlp solo se actualiza con «Buscar ahora»
+    pub tools_auto: bool,
 }
 
 impl Default for Settings {
@@ -94,6 +105,7 @@ impl Default for Settings {
             dl_rate_kib: 0,
             enrich_online: true,
             lastfm_key: String::new(),
+            tools_auto: true,
         }
     }
 }
@@ -126,6 +138,7 @@ fn apply_settings(app: &tauri::AppHandle, s: &Settings) {
             p.set_param_band(i, b[0], b[1], b[2] as f32);
         }
     }
+    tools::set_auto(s.tools_auto);
     if let Some(ins) = app.try_state::<InsightsState>() {
         ins.online
             .store(s.enrich_online, std::sync::atomic::Ordering::SeqCst);
@@ -260,7 +273,10 @@ async fn lib_refresh(app: tauri::AppHandle) -> Result<library::AddResult, String
     off_main(move || {
         let st = app.state::<EnnState>();
         let mut lib = st.lib.lock().unwrap();
-        lib.refresh(&st.lib_path)
+        let r = lib.refresh(&st.lib_path);
+        drop(lib);
+        video_prune_soon(&app, false);
+        r
     })
     .await
 }
@@ -272,6 +288,8 @@ async fn lib_clear(app: tauri::AppHandle) -> Result<(), String> {
         let st = app.state::<EnnState>();
         let mut lib = st.lib.lock().unwrap();
         lib.clear(&st.lib_path);
+        drop(lib);
+        video_prune_soon(&app, true);
     })
     .await
 }
@@ -338,6 +356,8 @@ async fn lib_remove_track(app: tauri::AppHandle, path: String) -> Result<(), Str
         let st = app.state::<EnnState>();
         let mut lib = st.lib.lock().unwrap();
         if lib.remove_track(&path, &st.lib_path) {
+            drop(lib);
+            video_prune_soon(&app, false);
             Ok(())
         } else {
             Err("la pista no está en la biblioteca".into())
@@ -1100,7 +1120,12 @@ async fn preview_play(app: tauri::AppHandle, id: String) -> Result<serde_json::V
         app.state::<preview::Previewer>()
             .play(&id, &app.state::<Player>())
     })
-    .await??;
+    .await?
+    .inspect_err(|e| {
+        if !e.contains("cancelad") {
+            player::log_warn(&format!("vista previa: {e}"));
+        }
+    })?;
     Ok(serde_json::json!({ "start": start, "len": len }))
 }
 
@@ -1147,12 +1172,21 @@ impl InsightsState {
     fn save_soon(app: &tauri::AppHandle) {
         let app = app.clone();
         jobs::spawn(move || {
-            let st = app.state::<InsightsState>();
-            let snap = st.data.lock().unwrap().clone();
-            if let Err(e) = snap.save(&st.path) {
+            if let Err(e) = app.state::<InsightsState>().save_now() {
                 player::log_warn(&format!("no se pudo guardar insights.json: {e}"));
             }
         });
+    }
+
+    /// Foto y guardado de uno en uno: dos guardados en hilos distintos podían
+    /// acabar al revés y dejar en disco la foto más vieja (2026-12-05).
+    fn save_now(&self) -> std::io::Result<()> {
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _g = SAVING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snap = self.data.lock().unwrap().clone();
+        snap.save(&self.path)
     }
 }
 
@@ -1226,6 +1260,175 @@ fn rel_for(views: &[radio::SongView], cur: Option<usize>, ins: &insights::Insigh
 
 fn track_list(app: &tauri::AppHandle) -> Vec<library::Track> {
     app.state::<EnnState>().lib.lock().unwrap().tracks.clone()
+}
+
+/// BPM de la canción `path` (Deezer, Sprint 3), o nada si no se sabe. El
+/// destello de bordes lo usa para encenderse a cada pulso.
+#[tauri::command]
+async fn track_bpm(app: tauri::AppHandle, path: String) -> Result<Option<f32>, String> {
+    off_main(move || {
+        let tracks = track_list(&app);
+        let t = tracks.iter().find(|t| t.path == path)?;
+        let key = insights::song_key(&t.path, t.yt_id.as_deref());
+        let st = app.state::<InsightsState>();
+        let d = st.data.lock().unwrap();
+        d.bpm(&key)
+    })
+    .await
+}
+
+/// Claves de las canciones de la biblioteca (para saber qué videos sobran).
+fn live_song_keys(app: &tauri::AppHandle) -> std::collections::HashSet<String> {
+    track_list(app)
+        .iter()
+        .map(|t| insights::song_key(&t.path, t.yt_id.as_deref()))
+        .collect()
+}
+
+/// Sprint 6, T3: borra en segundo plano los videos de las canciones que ya no
+/// están (y archivos sueltos o a medias).
+fn video_prune_soon(app: &tauri::AppHandle, allow_empty: bool) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("enn-video-prune".into())
+        .spawn(move || {
+            let live = live_song_keys(&app);
+            if live.is_empty() && !allow_empty {
+                // biblioteca vacía sin que se haya vaciado a propósito (un
+                // arranque raro): no se borra nada
+                return;
+            }
+            app.state::<video_store::VideoState>().prune(&live);
+        });
+}
+
+/// Ajustes → «Copiar diagnóstico» (Sprint 7, T1): versión, sistema, audio,
+/// tamaño de la biblioteca y últimos avisos, sin rutas ni títulos. `ui`:
+/// pares clave → valor de la interfaz (modo, fondo…). Nada se envía.
+#[tauri::command]
+async fn diagnostics(app: tauri::AppHandle, ui: Vec<(String, String)>) -> Result<String, String> {
+    off_main(move || {
+        let p = app.state::<Player>();
+        let (sample_rate, chosen_device) = {
+            let core = p.core.lock().unwrap();
+            (
+                core.cur.as_ref().map(|t| t.dec.sample_rate),
+                p.device_chosen(),
+            )
+        };
+        let audio = perf::audio_stats();
+        let (videos, video_bytes) = app
+            .state::<video_store::VideoState>()
+            .index
+            .lock()
+            .unwrap()
+            .stats();
+        let info = diag::Info {
+            version: env!("CARGO_PKG_VERSION").into(),
+            os: diag::os_version(),
+            threads: std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
+            chosen_device,
+            exclusive: p.exclusive_on(),
+            sample_rate,
+            mmcss: perf::mmcss(),
+            audio_calls: audio.calls,
+            audio_late: audio.late,
+            audio_max_us: audio.max_us,
+            audio_p99_us: audio.p99_us,
+            tracks: track_list(&app).len(),
+            videos,
+            video_bytes,
+            ui,
+            recent: logfile::recent(),
+        };
+        Ok(diag::format(&info))
+    })
+    .await?
+}
+
+/// Ajustes → Almacenamiento: cuántos videos hay y cuánto ocupan.
+#[tauri::command]
+fn video_stats(app: tauri::AppHandle) -> serde_json::Value {
+    let st = app.state::<video_store::VideoState>();
+    let (count, bytes) = st.index.lock().unwrap().stats();
+    serde_json::json!({
+        "count": count,
+        "bytes": bytes,
+        "cap": st.cap.load(std::sync::atomic::Ordering::Relaxed),
+        "metered": video_store::is_metered(),
+    })
+}
+
+/// Tope de espacio (MB) y si se bajan videos con conexión de uso medido.
+#[tauri::command]
+fn video_settings(app: tauri::AppHandle, cap_mb: u64, allow_metered: bool) {
+    let st = app.state::<video_store::VideoState>();
+    let cap = cap_mb.clamp(200, 50_000) * 1024 * 1024;
+    st.cap.store(cap, std::sync::atomic::Ordering::Relaxed);
+    st.allow_metered
+        .store(allow_metered, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// «Borrar todos los videos».
+#[tauri::command]
+async fn video_clear_all(app: tauri::AppHandle) -> Result<usize, String> {
+    off_main(move || app.state::<video_store::VideoState>().clear_all()).await
+}
+
+/// Menú de la canción: «other» (otro video), «off» (sin video en esta
+/// canción), «on» (volver a usar video).
+#[tauri::command]
+async fn video_song(app: tauri::AppHandle, path: String, action: String) -> Result<(), String> {
+    off_main(move || {
+        let tracks = track_list(&app);
+        let t = tracks
+            .iter()
+            .find(|t| t.path == path)
+            .ok_or("la pista no está en la biblioteca")?;
+        let key = insights::song_key(&t.path, t.yt_id.as_deref());
+        app.state::<video_store::VideoState>()
+            .song_action(&key, &action)
+    })
+    .await?
+}
+
+/// Video de fondo de la canción `path` (Sprint 6): lo que hay ya, o nada y
+/// se empieza a buscar y bajar en segundo plano (avisa con `video://dl` y
+/// `video://ready`). `duration`: la que mide el motor.
+#[tauri::command]
+async fn video_for(
+    app: tauri::AppHandle,
+    path: String,
+    duration: f64,
+    height: Option<u32>,
+    peek: Option<bool>,
+    ahead: Option<bool>,
+) -> Result<Option<video_store::Ready>, String> {
+    off_main(move || {
+        let tracks = track_list(&app);
+        let t = tracks.iter().find(|t| t.path == path)?;
+        let key = insights::song_key(&t.path, t.yt_id.as_deref());
+        let want = video_store::Want {
+            path: t.path.clone(),
+            key,
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            yt_id: t.yt_id.clone(),
+            duration: if duration > 0.0 {
+                duration
+            } else {
+                t.dur.unwrap_or(0.0)
+            },
+            height: height.unwrap_or(1080),
+            peek: peek.unwrap_or(false),
+            ahead: ahead.unwrap_or(false),
+        };
+        let st = app.state::<video_store::VideoState>();
+        video_store::request(&app, &st, want)
+    })
+    .await
 }
 
 /// La interfaz avisa de lo que pasa con cada canción: `start` (con `manual`
@@ -1438,6 +1641,57 @@ async fn enrich_status(app: tauri::AppHandle) -> Result<serde_json::Value, Strin
     .await
 }
 
+/// Género principal de cada pista (ruta → nombre; vacío = «Sin género»), con
+/// lo que se sabe de cada canción (2026-11-26: la vista Géneros leía solo la
+/// etiqueta del archivo, que en lo bajado de YouTube es «Music»).
+#[tauri::command]
+async fn library_genres(
+    app: tauri::AppHandle,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    off_main(move || {
+        let tracks = track_list(&app);
+        let st = app.state::<InsightsState>();
+        let d = st.data.lock().unwrap();
+        let tax = taxonomy::get();
+        tracks
+            .iter()
+            .map(|t| {
+                let key = insights::song_key(&t.path, t.yt_id.as_deref());
+                let tags = d.songs.get(&key).map(|s| s.tags.as_slice()).unwrap_or(&[]);
+                let file = t.genre.as_str();
+                (t.path.clone(), insights::main_genre(tags, file, tax))
+            })
+            .collect()
+    })
+    .await
+}
+
+/// Ajustes → Acerca de: versión, si hay una nueva lista y la última búsqueda.
+#[tauri::command]
+fn update_status(app: tauri::AppHandle) -> updates::Status {
+    updates::status(&app)
+}
+
+/// «Buscar actualizaciones»: busca y, si hay, la baja. Devuelve la versión lista.
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    updates::check_and_download(&app).await
+}
+
+/// «Reiniciar para actualizar».
+#[tauri::command]
+fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    updates::install(&app)
+}
+
+/// Cómo fue el arranque (Sprint 7, T4): primer uso o paso desde la 0.1.
+struct StartState(migrate::StartInfo);
+
+#[tauri::command]
+fn start_info(state: tauri::State<'_, StartState>) -> migrate::StartInfo {
+    state.0.clone()
+}
+
 /// «Buscar etiquetas ahora» (Ajustes).
 #[tauri::command]
 fn enrich_now(app: tauri::AppHandle) {
@@ -1522,8 +1776,7 @@ fn enrich_pass(app: &tauri::AppHandle) -> Option<bool> {
             );
         },
     );
-    let snap = st.data.lock().unwrap().clone();
-    let _ = snap.save(&st.path);
+    let _ = st.save_now();
     st.enriching.store(false, Ordering::SeqCst);
     player::log_msg(&format!(
         "etiquetas: {} de {} pistas con etiquetas reales{}",
@@ -1591,16 +1844,12 @@ fn fill_yt_ids(app: &tauri::AppHandle) {
         st.data.lock().unwrap().years_synced = true;
         InsightsState::save_soon(app);
     }
-    let pairs: Vec<(String, String)> = track_list(app)
+    let list = track_list(app);
+    let tracks: Vec<(&str, Option<&str>)> = list
         .iter()
-        .filter_map(|t| {
-            let id = t.yt_id.as_deref()?;
-            Some((
-                insights::song_key(&t.path, None),
-                insights::song_key(&t.path, Some(id)),
-            ))
-        })
+        .map(|t| (t.path.as_str(), t.yt_id.as_deref()))
         .collect();
+    let pairs = insights::id_migrations(&tracks);
     let st = app.state::<InsightsState>();
     let mut d = st.data.lock().unwrap();
     let mut moved = 0;
@@ -1691,6 +1940,8 @@ fn get_state(app: tauri::AppHandle) -> serde_json::Value {
         "artist": core.cur.as_ref().map(|t| t.artist.clone()).unwrap_or_default(),
         "pos": core.cur.as_ref().map(|t| core.audible_pos(t)).unwrap_or(0.0),
         "dur": core.cur.as_ref().and_then(|t| t.dur),
+        // finales de canción de verdad (la interfaz solo avanza cuando sube)
+        "ended": core.ended_seq,
         // calidad de la fuente (no del dispositivo de salida): tasa y
         // profundidad nativas del archivo, más una tasa de bits media
         // aproximada a partir del tamaño en disco — útil para lossy sin
@@ -1763,10 +2014,50 @@ fn perf_report() -> perf::PerfReport {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Issue #1: con la ventana escondida, WebView2 puede soltar memoria
+/// (`MemoryUsageTargetLevel = Low`: vacía cachés y manda páginas al disco).
+/// Al volver, la normal. Si el WebView2 instalado es antiguo, no hace nada.
+fn webview_memory_low(window: &tauri::WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    {
+        let _ = window.with_webview(move |wv| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows::core::Interface;
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            // SAFETY: llamadas COM en el hilo de la interfaz que da `with_webview`
+            unsafe {
+                if let Ok(core) = wv.controller().CoreWebView2() {
+                    if let Ok(c19) = core.cast::<ICoreWebView2_19>() {
+                        let _ = c19.SetMemoryUsageTargetLevel(level);
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, low);
+    }
+}
+
 pub fn run() {
+    // Sprint 7, T1: los pánicos de cualquier hilo quedan en el registro
+    logfile::install_panic_hook();
     perf::init();
     perf::bench_init();
     tauri::Builder::default()
+        // Sprint 6: los videos de fondo se sirven por su propio protocolo,
+        // limitado a la carpeta `Video/` (ver video.rs).
+        .register_asynchronous_uri_scheme_protocol(video::SCHEME, |_ctx, request, responder| {
+            video::handle(request, responder)
+        })
         // Una sola instancia (Sprint 1, T4). Va la primera: la segunda
         // ejecución se cierra aquí mismo y la que ya estaba abierta se muestra
         // y pasa al frente (también si estaba escondida en la bandeja).
@@ -1784,6 +2075,7 @@ pub fn run() {
             Some(vec!["--minimized"]),
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             // atajos globales de sistema (funcionan aunque Enn no tenga foco)
             tauri_plugin_global_shortcut::Builder::new()
@@ -1811,10 +2103,22 @@ pub fn run() {
             // cerrar = minimizar a la bandeja; salir de verdad desde el menú de la bandeja.
             // Las descargas siguen en segundo plano: el descargador solo se apaga
             // en «Salir» (auditoría 2026-11-12, bugs #1 y #2).
+            // issue #1: escondida en la bandeja, WebView2 suelta memoria;
+            // al volver al frente, la normal
+            if let tauri::WindowEvent::Focused(true) = event {
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    webview_memory_low(&w, false);
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
-                window.app_handle().state::<Player>().stop();
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    webview_memory_low(&w, true);
+                }
+                // en pausa, no detenido: la canción y su posición se quedan
+                // (2026-11-25: el «stop» hacía que la interfaz pasara a la siguiente)
+                window.app_handle().state::<Player>().pause_all();
             }
         })
         .on_page_load(|_webview, payload| {
@@ -1864,9 +2168,7 @@ pub fn run() {
                             }
                             "quit" => {
                                 app.state::<downloader::Downloader>().shutdown();
-                                let ins = app.state::<InsightsState>();
-                                let snap = ins.data.lock().unwrap().clone();
-                                let _ = snap.save(&ins.path);
+                                let _ = app.state::<InsightsState>().save_now();
                                 app.exit(0);
                             }
                             _ => {}
@@ -1921,6 +2223,15 @@ pub fn run() {
                 }
             };
             let _ = std::fs::create_dir_all(&dir);
+            // Sprint 7, T1: `enn.log` con rotación en la carpeta de datos
+            logfile::init(&dir.join("logs"));
+            player::log_msg(&format!("Enn {} arrancando", env!("CARGO_PKG_VERSION")));
+            // Sprint 7, T7: cada corte de audio, con su hora, al registro
+            perf::start_glitch_log();
+            // Sprint 7, T4: primer arranque o paso desde la 0.1 (con copia),
+            // antes de leer ningún dato
+            app.manage(StartState(migrate::run(&dir)));
+            video::set_dir(&dir);
             let lib_path = dir.join("library.json");
             let set_path = dir.join("settings.json");
             let prefs_path = dir.join("prefs.json");
@@ -1952,7 +2263,21 @@ pub fn run() {
             app.manage(dl);
             app.manage(DownloaderConfig::new(dir.join("download_dir.json")));
             app.manage(preview::Previewer::new(dir.join("PreviewCache")));
+            app.manage(video_store::VideoState::new(&dir));
+            // limpieza de videos al arrancar, cuando la app ya está tranquila
+            {
+                let app = app.handle().clone();
+                let _ = std::thread::Builder::new()
+                    .name("enn-video-prune-start".into())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                        video_prune_soon(&app, false);
+                    });
+            }
             tools::start(app.handle().clone(), dir.join("tools"));
+            // Sprint 7, T5: actualizaciones de Enn (a los 30 s y cada 6 h)
+            app.manage(updates::UpdateState::default());
+            updates::start(app.handle().clone());
             let ins_path = dir.join("insights.json");
             app.manage(InsightsState {
                 data: Mutex::new(insights::Insights::load(&ins_path)),
@@ -1973,6 +2298,18 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             prefs_get,
             prefs_set,
+            track_bpm,
+            video_for,
+            video_stats,
+            diagnostics,
+            start_info,
+            update_status,
+            update_check,
+            update_install,
+            library_genres,
+            video_settings,
+            video_clear_all,
+            video_song,
             play_file,
             prime_file,
             toggle_pause,

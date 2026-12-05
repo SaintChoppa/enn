@@ -4,9 +4,16 @@ import { createModeSwitch } from "./modeswitch.js";
 import { createPrefs, PREFS_SCHEMA } from "./prefs.js";
 import { mountPersonalize, backgroundLook } from "./personalize.js";
 import { createEdgeFlash, shouldRun as edgeShouldRun } from "./edgeflash.js";
+import { masterFor, posForMaster } from "./volume.js";
+import { mountVideoBar } from "./videobar.js";
+import { trackEnd } from "./trackend.js";
+import { createBgVideo } from "./bgvideo.js";
+import { toastKind, toastMs, plural } from "./toastkit.js";
+import { GROUP_SORTS, parseSort, formatSort, sortGroups, buildGroups } from "./collections.js";
+import { mountWelcome, startScreen } from "./welcome.js";
 import { VizFeed, clock as vizClock } from "./viz/common.js";
 import { initViz } from "./viz/index.js";
-import { initSearch } from "./search.js";
+import { initSearch, isOfflineError } from "./search.js";
 import { summarize as dlSummarize, fmtSpeed } from "./dl-anim.js";
 import { createRecoGate, mountRecoCard } from "./reco.js";
 import { initSelects, openSelect } from "./select.js";
@@ -121,7 +128,7 @@ const el = {
   trackGain: $("mix-track"), trackGainVal: $("mix-track-val"),
   miniArt: $("mini-art"), qualityBadge: $("quality-badge"),
   dl: $("downloader"), dlBtn: $("btn-download"), dlUrl: $("dl-url"), dlStart: $("btn-dl-start"),
-  dlTarget: $("dl-target"), dlList: $("dl-list"),
+  dlTarget: $("dl-target"),
 };
 
 const fmtTime = (s) => {
@@ -159,7 +166,7 @@ function iconSet(id, key) {
 }
 function iconSetMode(id, key, label) {
   const n = $(id);
-  if (n) n.innerHTML = SVG[key] + `<span class="st">${label}</span>`;
+  if (n) n.innerHTML = SVG[key] + (label ? `<span class="st">${label}</span>` : "");
 }
 
 // ---------------------------------------------------------------- estado
@@ -173,6 +180,11 @@ let radioOn = false;       // modo radio: sugiere pistas al agotarse la cola
 let playing = false;
 let duration = 0;
 let pos = 0;
+/// capa del video de fondo (se crea más abajo) y la última carátula
+let bgVideoRef = null;
+let coverUri = null;
+/// cuándo llegó `pos` (para estimar la posición entre dos sondeos)
+let posAt = 0;
 let seeking = false;
 let primedFor = null; // ruta de la pista para la que ya se cebó la siguiente (crossfade)
 let toastTimer = null;
@@ -228,11 +240,21 @@ try {
   for (const [k, v] of Object.entries(g)) gainByPath.set(k, v);
 } catch {}
 
-function toast(msg) {
-  el.toast.textContent = msg;
+/// Aviso breve. `kind`: "info" (de fábrica), "ok" o "error"; si no se dice,
+/// los «No se pudo…» y «Error…» salen como error. Los largos duran más.
+function toast(msg, kind) {
+  const text = String(msg);
+  const k = kind || toastKind(text);
+  el.toast.textContent = "";
+  const span = document.createElement("span");
+  span.className = "toast-text";
+  span.textContent = text;
+  el.toast.appendChild(span);
+  el.toast.dataset.kind = k;
+  el.toast.setAttribute("role", k === "error" ? "alert" : "status");
   el.toast.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.toast.classList.remove("show"), 2600);
+  toastTimer = setTimeout(() => el.toast.classList.remove("show"), toastMs(text, k));
 }
 
 // ---------------------------------------------------------------- persistencia ligera
@@ -265,7 +287,7 @@ try { history = JSON.parse(localStorage.getItem("enn.history") || "[]"); } catch
 if (!Array.isArray(history)) history = [];
 
 function recordHistory(track) {
-  if (!track || !track.path) return;
+  if (!track || !track.path || benchQuiet) return;
   history = history.filter((h) => h.path !== track.path);
   history.unshift({
     path: track.path,
@@ -277,53 +299,11 @@ function recordHistory(track) {
   try { localStorage.setItem("enn.history", JSON.stringify(history)); } catch {}
 }
 
-// El historial completo (hasta 500 entradas) va colapsado por defecto,
-// como grupo aparte de "Escuchadas recientemente" (que ya vive en
-// smartLists() y solo muestra un top 25) — evita renderizar 500 filas al
-// abrir la pestaña Actividad cuando nadie las pidió todavía.
-function renderHistory() {
-  const frag = document.createDocumentFragment();
-  const head = document.createElement("div");
-  head.className = "group-head" + (historyOpen ? " open" : "");
-  const arrow = document.createElement("span");
-  arrow.className = "arrow";
-  arrow.textContent = "▶";
-  const name = document.createElement("span");
-  name.className = "g-name";
-  name.textContent = "Historial completo";
-  const count = document.createElement("span");
-  count.className = "g-count";
-  count.textContent = `${history.length}`;
-  head.append(arrow, name, count);
-  head.addEventListener("click", () => {
-    historyOpen = !historyOpen;
-    renderLib();
-  });
-  frag.appendChild(head);
-  if (historyOpen) {
-    const body = document.createElement("div");
-    body.className = "group-body open";
-    const ul = document.createElement("ul");
-    if (!history.length) {
-      const li = document.createElement("li");
-      li.className = "list-hint";
-      li.style.display = "block";
-      li.textContent = "Todavía no has escuchado nada en Enn.";
-      ul.appendChild(li);
-    }
-    for (const h of history) {
-      const li = rowEl({ path: h.path, title: h.title, artist: h.artist, dur: null });
-      li.addEventListener("click", () => playPathNow(h.path));
-      ul.appendChild(li);
-    }
-    body.appendChild(ul);
-    frag.appendChild(body);
-  }
-  el.libList.appendChild(frag);
-}
-
-// ---------------------------------------------------------------- listas inteligentes (C1)
-function smartLists() {
+// ---------------------------------------------------------------- Actividad (2026-11-26)
+// Mismo diseño que Artistas: tres pastillas (escuchadas hace poco, más
+// reproducidas, historial completo) que abren su página con las canciones.
+// El historial (hasta 500) solo se pinta al abrirlo.
+function activityLists() {
   const counts = new Map();
   for (const h of history) counts.set(h.path, (counts.get(h.path) || 0) + 1);
   const byPath = new Map(library.map((t) => [t.path, t]));
@@ -331,53 +311,45 @@ function smartLists() {
     .map(([path, n]) => ({ t: byPath.get(path), n }))
     .filter((x) => x.t)
     .sort((a, b) => b.n - a.n)
-    .slice(0, 25);
-  // `history` ya viene deduplicada por ruta y ordenada del más reciente al
-  // más antiguo (recordHistory hace unshift tras filtrar la entrada previa),
-  // así que "recientemente escuchadas" es directamente sus primeros N
-  // resueltos contra la biblioteca actual (título/álbum/arte al día, no la
-  // foto vieja que se guardó en el momento de reproducir)
-  const recent = history
-    .map((h) => byPath.get(h.path))
-    .filter(Boolean)
-    .slice(0, 25);
+    .slice(0, 50)
+    .map((x) => x.t);
+  // `history` ya viene sin repetidas y de la más reciente a la más antigua
+  const recent = history.map((h) => byPath.get(h.path)).filter(Boolean).slice(0, 50);
   return [
-    { name: "Escuchadas recientemente", tracks: recent },
-    { name: "Más reproducidas", tracks: mostPlayed.map((x) => x.t) },
+    { id: "recent", name: "Escuchadas hace poco", icon: "i-history", tracks: recent },
+    { id: "top", name: "Más reproducidas", icon: "i-wave", tracks: mostPlayed },
+    { id: "all", name: "Historial completo", icon: "i-calendar", entries: history },
   ];
 }
 
-function renderSmart() {
-  const frag = document.createDocumentFragment();
-  for (const sl of smartLists()) {
-    const head = document.createElement("div");
-    head.className = "group-head" + (openSmart.has(sl.name) ? " open" : "");
-    const arrow = document.createElement("span");
-    arrow.className = "arrow";
-    arrow.textContent = "▶";
-    const name = document.createElement("span");
-    name.className = "g-name";
-    name.textContent = sl.name;
-    const count = document.createElement("span");
-    count.className = "g-count";
-    count.textContent = `${sl.tracks.length}`;
-    head.append(arrow, name, count);
-    head.addEventListener("click", () => {
-      if (openSmart.has(sl.name)) openSmart.delete(sl.name);
-      else openSmart.add(sl.name);
-      renderLib();
-    });
-    frag.appendChild(head);
-    if (openSmart.has(sl.name)) {
-      const body = document.createElement("div");
-      body.className = "group-body open";
-      const ul = document.createElement("ul");
-      for (const t of sl.tracks) ul.appendChild(makeLibRow(t, null));
-      body.appendChild(ul);
-      frag.appendChild(body);
+function renderActivity() {
+  const lists = activityLists();
+  const open = lists.find((l) => l.id === openGroup.activity);
+  if (open) {
+    const n = open.tracks ? open.tracks.length : open.entries.length;
+    const rows = [];
+    if (open.tracks) {
+      for (const t of open.tracks) rows.push(richRow(t, null));
+    } else {
+      const byPath = new Map(library.map((t) => [t.path, t]));
+      for (const h of open.entries) {
+        const t = byPath.get(h.path);
+        if (t) { rows.push(richRow(t, null)); continue; }
+        const li = rowEl({ path: h.path, title: h.title, artist: h.artist, dur: null });
+        li.addEventListener("click", (e) => { if (e.detail <= 1) playPathNow(h.path); });
+        rows.push(li);
+      }
     }
+    collectionPage({ title: open.name, sub: countText(n), icon: open.icon, rows, empty: "Todavía no has escuchado nada en Enn.", onBack: () => { openGroup.activity = null; renderLib(); } });
+    return;
   }
-  el.libList.appendChild(frag);
+  const grid = collectionGrid();
+  lists.forEach((l, n) => {
+    const count = l.tracks ? l.tracks.length : l.entries.length;
+    const art = l.tracks && l.tracks[0] ? l.tracks[0].path : null;
+    grid.appendChild(collectionPill({ n, name: l.name, sub: countText(count), icon: art ? null : l.icon, art, square: true, onOpen: () => { openGroup.activity = l.id; renderLib(); el.libList.scrollTop = 0; } }));
+  });
+  el.libList.appendChild(grid);
 }
 
 // ---------------------------------------------------------------- construcción de filas
@@ -698,8 +670,11 @@ function playAtManual(i) {
   if (!waveCause || performance.now() - waveCause.t > 200) nextWave("click", true);
   return playAt(i);
 }
+// la prueba de reproducción (--bench-play) no cuenta como escucha: corre
+// sobre la biblioteca real y no debe tocar las estadísticas
+let benchQuiet = false;
 function insightsEvent(kind, path, extra = {}) {
-  if (!path) return;
+  if (!path || benchQuiet) return;
   invoke("insights_event", { kind, path, ...extra }).catch(() => {});
 }
 /// La anterior se dejó a medias (siguiente, otra canción): cuenta su posición.
@@ -767,6 +742,8 @@ async function playAtInner(i, gainDb) {
     insightsLeavePrev();
     if (!started || started.path !== track.path) repeatCycles = 0;
     insightsEvent("start", track.path, { dur: track.dur ?? null, manual: manualNext });
+    edgeSong(track.path);
+    videoSong(track.path);
     started = { path: track.path, ended: false };
     manualNext = false;
     recoReset(track.path);
@@ -897,7 +874,7 @@ async function enqueuePath(path) {
     const probed = await invoke("probe_paths", { paths: [path] });
     if (probed.tracks && probed.tracks.length) {
       pushTracks(probed.tracks, { quiet: true });
-      toast("Agregada a la cola");
+      toast("Agregada a la cola", "ok");
     } else {
       throw new Error(probed.first_error || "Desconocido");
     }
@@ -929,14 +906,19 @@ function removeAt(i) {
 /// canción que terminaba no contaba como completa y la nueva no contaba como
 /// empezada (escuchas, historial, tarjeta de recomendación, radio). Aquí se hace
 /// lo mismo que en un final normal seguido de playAt.
+let xfadeCount = 0; // cruces y finales vistos: los cuenta la prueba de reproducción
+let endedCount = 0;
 function crossfadeStarted(track) {
   if (!track || !track.path) return;
+  xfadeCount++;
   if (started && !started.ended) {
     started.ended = true;
     insightsEvent("end", started.path);
   }
   repeatCycles = 0;
   insightsEvent("start", track.path, { dur: track.dur ?? null, manual: false });
+  edgeSong(track.path);
+  videoSong(track.path);
   started = { path: track.path, ended: false };
   manualNext = false;
   recoReset(track.path);
@@ -946,6 +928,7 @@ function crossfadeStarted(track) {
 }
 
 async function onEnded() {
+  endedCount++;
   nextWave("ended");
   if (started && !started.ended) {
     started.ended = true;
@@ -1168,7 +1151,7 @@ function paintModes() {
   el.repeat.classList.toggle("active", repeatMode !== 0);
   el.repeat.title = `Repetición: ${["off", "todo", "una"][repeatMode]}`;
   el.repeat.setAttribute("aria-pressed", String(repeatMode !== 0));
-  iconSetMode("btn-repeat", "repeat", ["off", "all", "1"][repeatMode]);
+  iconSetMode("btn-repeat", "repeat", ["", "all", "1"][repeatMode]);
 }
 
 // ---------------------------------------------------------------- biblioteca
@@ -1177,12 +1160,10 @@ function libCountText() {
 }
 
 let view = "all"; // all | artist | genre | year | albums | playlist | activity
-let openGenreGroups = new Set();
-let openYearGroups = new Set();
+/// Página abierta en cada colección (nombre del grupo) o null (2026-11-26).
+const openGroup = { genre: null, year: null, activity: null };
 let expandedPl = null;
 let openAlbum = null; // clave "artista\u0000álbum" expandida en la rejilla
-let openSmart = new Set(); // listas inteligentes expandidas
-let historyOpen = false; // historial completo (hasta 500), colapsado por defecto
 
 // ---- carátulas: caché en memoria + carga diferida por visibilidad
 const artCache = new Map(); // ruta de pista -> data URI
@@ -1234,7 +1215,9 @@ function makeLibRow(track, i, opts = {}) {
     if (i === null || i === undefined) playPathNow(track.path);
     else playFromLibrary(i);
   };
-  li.addEventListener("click", play);
+  // un clic reproduce; el segundo de un doble clic no la vuelve a empezar
+  // (2026-12-02: el motor recibía la orden dos veces)
+  li.addEventListener("click", (e) => { if (e.detail <= 1) play(); });
   const fav = document.createElement("button");
   fav.className = "x fav" + (track.favorite ? " on" : "");
   fav.textContent = track.favorite ? "★" : "☆";
@@ -1274,9 +1257,14 @@ function makeLibRow(track, i, opts = {}) {
 
 function updateLibMeta() {
   updateEmptyState();
-  el.libMeta.textContent = filtered.length !== library.length
+  const songs = filtered.length !== library.length
     ? `${filtered.length} de ${library.length} canciones`
     : libCountText();
+  // en las colecciones, primero cuántos grupos hay (2026-11-26)
+  const unit = { artist: ["artista", "artistas"], albums: ["álbum", "álbumes"], genre: ["género", "géneros"], year: ["año", "años"] }[view];
+  const inPage = (view === "artist" && openArtist) || ((view === "genre" || view === "year") && openGroup[view]);
+  const n = unit && !inPage ? el.libList.querySelectorAll(":scope > .artist-grid > .artist-pill, :scope > .albums-grid > .album-card").length : 0;
+  el.libMeta.textContent = n ? `${n} ${n === 1 ? unit[0] : unit[1]}` : songs;
   markPlayingRow();
 }
 
@@ -1396,13 +1384,12 @@ function paintRest() {
   setNowPlayingText("Nada sonando", "Añade música para empezar");
   setNowPlayingArt(null);
   hideMiniArt();
-  refreshWave(null);
   duration = 0;
   pos = 0;
   el.seek.value = "0";
   el.tCur.textContent = "0:00";
   el.tDur.textContent = "0:00";
-  drawWave();
+  paintSeek();
   el.miniTitle.textContent = "—";
   el.qualityBadge.classList.add("hidden");
   el.qualityBadge.textContent = "";
@@ -1601,8 +1588,7 @@ function renderWheel() {
 
 function renderLib() {
   el.libList.innerHTML = "";
-  const sortBox = document.getElementById("lib-sortbox");
-  if (sortBox) sortBox.hidden = view !== "all";
+  paintSortBox();
   paintLayouts();
   if (view === "artist") {
     renderByArtist();
@@ -1615,8 +1601,7 @@ function renderLib() {
   } else if (view === "playlist") {
     renderPlaylists();
   } else if (view === "activity") {
-    renderSmart();
-    renderHistory();
+    renderActivity();
   } else if (libLayout === "wheel") {
     renderWheel();
   } else {
@@ -1645,16 +1630,14 @@ function libFirstEntrance() {
 
 // ---- vista "Álbumes": rejilla de carátulas con carga diferida
 function renderAlbums() {
-  const groups = new Map(); // clave -> { artist, album, items: [índices] }
-  for (const i of filtered) {
-    const t = library[i];
-    const artist = (t.artist || "").trim() || "Sin artista";
-    const album = (t.album || "").trim() || "Sencillos";
-    const key = artist + "\u0000" + album;
-    if (!groups.has(key)) groups.set(key, { artist, album, items: [] });
-    groups.get(key).items.push(i);
+  const albumKey = (t) => ((t.artist || "").trim() || "Sin artista") + "\u0000" + ((t.album || "").trim() || "Sencillos");
+  const groups = new Map();
+  for (const g of buildGroups(filtered, library, albumKey, (t) => playCountOf(t.path))) {
+    const [artist, album] = g.name.split("\u0000");
+    groups.set(g.name, { ...g, key: g.name, name: album, artist, album });
   }
-  const keys = Array.from(groups.keys()).sort((a, b) => a.localeCompare(b, "es"));
+  const { by, rev } = groupSort("albums");
+  const keys = sortGroups([...groups.values()], by, rev).map((g) => g.key);
   const grid = document.createElement("div");
   grid.className = "albums-grid";
   const obs = ensureArtObserver();
@@ -1677,7 +1660,7 @@ function renderAlbums() {
     artist.textContent = g.artist;
     const count = document.createElement("span");
     count.className = "a-count";
-    count.textContent = `${g.items.length} canción(es)`;
+    count.textContent = countText(g.items.length);
     card.append(cover, name, artist, count);
     card.addEventListener("click", () => {
       openAlbum = openAlbum === key ? null : key;
@@ -1731,32 +1714,55 @@ function sortFiltered() {
     return c * dir || a - b;
   });
 }
+/// Selector de orden de la cabecera: en «Todas las pistas» ordena canciones;
+/// en Artistas, Álbumes, Géneros y Por año, las pastillas (2026-11-26). Se
+/// esconde en Actividad, Playlists y dentro de una página.
+function paintSortBox() {
+  const box = document.getElementById("lib-sortbox");
+  const sel = document.getElementById("lib-sort");
+  const dirBtn = document.getElementById("lib-sort-dir");
+  if (!box || !sel || !dirBtn) return;
+  const inPage = (view === "artist" && openArtist) || ((view === "genre" || view === "year") && openGroup[view]);
+  const grouped = !!GROUP_SORTS[view];
+  box.hidden = !(view === "all" || grouped) || !!inPage;
+  if (box.hidden) return;
+  const opts = grouped ? GROUP_SORTS[view] : Object.entries(LIB_SORTS).map(([k, s]) => [k, s.label]);
+  const cur = grouped ? groupSort(view) : libSort;
+  if (sel.dataset.view !== view) {
+    sel.textContent = "";
+    for (const [k, label] of opts) {
+      const o = document.createElement("option");
+      o.value = k;
+      o.textContent = label;
+      sel.appendChild(o);
+    }
+    sel.dataset.view = view;
+  }
+  sel.value = cur.by;
+  sel.setAttribute("aria-label", grouped ? "Ordenar por" : "Ordenar las pistas por");
+  dirBtn.classList.toggle("rev", !!cur.rev);
+  dirBtn.title = cur.rev ? "Orden invertido" : "Orden normal";
+}
 (function libSortControls() {
   const sel = document.getElementById("lib-sort");
   const dirBtn = document.getElementById("lib-sort-dir");
   if (!sel || !dirBtn) return;
-  for (const [k, s] of Object.entries(LIB_SORTS)) {
-    const o = document.createElement("option");
-    o.value = k;
-    o.textContent = s.label;
-    sel.appendChild(o);
-  }
-  const paint = () => {
-    sel.value = libSort.by;
-    dirBtn.classList.toggle("rev", libSort.rev);
-    dirBtn.title = libSort.rev ? "Orden invertido" : "Orden normal";
-  };
-  const apply = () => {
-    prefs.set("library.sort", libSort.by);
-    prefs.set("library.sortRev", libSort.rev);
-    paint();
-    sortFiltered();
-    libWinEnd = 500;
+  const apply = (by, rev) => {
+    if (GROUP_SORTS[view]) {
+      prefs.set(sortPref(view), formatSort({ by, rev }));
+    } else {
+      libSort = { by, rev };
+      prefs.set("library.sort", by);
+      prefs.set("library.sortRev", rev);
+      sortFiltered();
+      libWinEnd = 500;
+    }
     renderLib();
   };
-  sel.addEventListener("change", () => { libSort = { by: sel.value, rev: false }; apply(); });
-  dirBtn.addEventListener("click", () => { libSort.rev = !libSort.rev; apply(); });
-  paint();
+  const cur = () => (GROUP_SORTS[view] ? groupSort(view) : libSort);
+  sel.addEventListener("change", () => apply(sel.value, false));
+  dirBtn.addEventListener("click", () => { const c = cur(); apply(c.by, !c.rev); });
+  paintSortBox();
 })();
 
 /// Fila completa de pista: carátula, título, artista, álbum · año, formato,
@@ -1852,62 +1858,119 @@ el.libList.addEventListener("keydown", (e) => {
   }
 });
 
-// ---- agrupador genérico: grupos expandibles con acordeón, usado por
-// "Por artista"/"Por género"/"Por año" — misma UI, distinta clave de
-// agrupación y su propio Set de grupos abiertos (independiente por vista,
-// para que no se hereden expansiones entre pestañas por coincidencia de texto)
-function renderGrouped(keyFn, openSet, sortNumeric) {
-  const groups = new Map();
-  for (const i of filtered) {
-    const t = library[i];
-    const key = keyFn(t);
-    if (!groups.has(key)) groups.set(key, new Map());
-    groups.get(key).set(i, t);
+// ---- colecciones (2026-11-26): Artistas, Géneros, Por año y Actividad
+// comparten pastillas y página, y su orden se elige arriba (`collections.js`).
+// (declaraciones de función: se usan antes de esta línea al arrancar)
+function countText(n) {
+  return n === 1 ? "1 canción" : `${n} canciones`;
+}
+function sortPref(v) {
+  return { artist: "library.sortArtist", albums: "library.sortAlbum", genre: "library.sortGenre", year: "library.sortYear" }[v];
+}
+function groupSort(v) {
+  return parseSort(v, prefs.get(sortPref(v)));
+}
+
+function collectionGrid() {
+  const grid = document.createElement("div");
+  grid.className = "artist-grid";
+  return grid;
+}
+
+/// Pastilla de una colección: imagen (carátula, foto del artista o icono),
+/// nombre y cuántas canciones. `square`: la imagen con esquinas, no redonda.
+function collectionPill({ n, name, sub, art, photo, icon, square, onOpen }) {
+  const pill = document.createElement("button");
+  pill.type = "button";
+  pill.className = "artist-pill";
+  pill.style.setProperty("--i", String(Math.min(n, 10)));
+  const av = document.createElement("span");
+  av.className = "artist-av" + (square ? " square" : "");
+  fillAvatar(av, { art, photo, icon, name });
+  const meta = document.createElement("span");
+  meta.className = "artist-meta";
+  const nm = document.createElement("span");
+  nm.className = "artist-name";
+  nm.textContent = name;
+  nm.title = name;
+  const ct = document.createElement("span");
+  ct.className = "artist-count";
+  ct.textContent = sub;
+  meta.append(nm, ct);
+  pill.append(av, meta);
+  pill.addEventListener("click", onOpen);
+  return pill;
+}
+
+function fillAvatar(av, { art, photo, icon, name }) {
+  if (art) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.dataset.art = art;
+    av.appendChild(img);
+    ensureArtObserver().observe(img);
+    if (photo) applyArtistPhoto(img, name);
+  } else if (icon) {
+    av.classList.add("icon");
+    av.innerHTML = `<svg class="ic" aria-hidden="true"><use href="#${icon}" /></svg>`;
   }
-  const keys = Array.from(groups.keys()).sort((a, b) => {
-    if (!sortNumeric) return a.localeCompare(b, "es");
-    // orden numérico descendente (más reciente primero); "Sin año" no es un
-    // número — se manda siempre al final en vez de intercalarse al azar
-    const na = Number(a), nb = Number(b);
-    if (Number.isNaN(na) && Number.isNaN(nb)) return a.localeCompare(b, "es");
-    if (Number.isNaN(na)) return 1;
-    if (Number.isNaN(nb)) return -1;
-    return nb - na;
+}
+
+/// Página de una colección: volver, imagen, nombre, cuántas y sus canciones.
+function collectionPage({ title, sub, art, photo, icon, square, rows, empty, onBack }) {
+  const head = document.createElement("div");
+  head.className = "artist-head";
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "icon-btn artist-back";
+  back.title = "Volver";
+  back.setAttribute("aria-label", "Volver");
+  back.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-chevron" /></svg>';
+  back.addEventListener("click", onBack);
+  const av = document.createElement("span");
+  av.className = "artist-av big" + (square || icon ? " square" : "");
+  fillAvatar(av, { art, photo, icon, name: title });
+  const meta = document.createElement("span");
+  meta.className = "artist-meta";
+  const nm = document.createElement("strong");
+  nm.className = "artist-name";
+  nm.textContent = title;
+  const ct = document.createElement("span");
+  ct.className = "artist-count";
+  ct.textContent = sub;
+  meta.append(nm, ct);
+  head.append(back, av, meta);
+  el.libList.appendChild(head);
+  const ul = document.createElement("ul");
+  ul.className = "track-list artist-tracks";
+  if (!rows.length && empty) {
+    const li = document.createElement("li");
+    li.className = "list-hint";
+    li.style.display = "block";
+    li.textContent = empty;
+    ul.appendChild(li);
+  }
+  for (const r of rows) ul.appendChild(r);
+  el.libList.appendChild(ul);
+}
+
+/// Géneros y Por año: pastillas ordenadas y, al abrir una, su página.
+function renderGroupView(v, keyOf, emptyName, { square = true } = {}) {
+  const groups = buildGroups(filtered, library, keyOf, (t) => playCountOf(t.path));
+  for (const g of groups) g.last = g.name === emptyName;
+  const open = groups.find((g) => g.name === openGroup[v]);
+  if (open) {
+    const rows = open.items.map((i) => richRow(library[i], null));
+    collectionPage({ title: open.name, sub: countText(open.count), art: library[open.items[0]].path, square, rows, onBack: () => { openGroup[v] = null; renderLib(); } });
+    return;
+  }
+  openGroup[v] = null;
+  const { by, rev } = groupSort(v);
+  const grid = collectionGrid();
+  sortGroups(groups, by, rev).forEach((g, n) => {
+    grid.appendChild(collectionPill({ n, name: g.name, sub: countText(g.count), art: library[g.items[0]].path, square, onOpen: () => { openGroup[v] = g.name; renderLib(); el.libList.scrollTop = 0; } }));
   });
-  const frag = document.createDocumentFragment();
-  for (const key of keys) {
-    const songs = groups.get(key);
-    const head = document.createElement("div");
-    head.className = "group-head" + (openSet.has(key) ? " open" : "");
-    const arrow = document.createElement("span");
-    arrow.className = "arrow";
-    arrow.textContent = "▶";
-    const name = document.createElement("span");
-    name.className = "g-name";
-    name.textContent = key;
-    const count = document.createElement("span");
-    count.className = "g-count";
-    count.textContent = `${songs.size}`;
-    head.append(arrow, name, count);
-    head.addEventListener("click", () => {
-      const nowOpen = openSet.has(key);
-      if (nowOpen) openSet.delete(key);
-      else openSet.add(key);
-      head.classList.toggle("open", !nowOpen);
-      const body = head.nextSibling;
-      if (body && body.classList) body.classList.toggle("open", !nowOpen);
-    });
-    const body = document.createElement("div");
-    body.className = "group-body" + (openSet.has(key) ? " open" : "");
-    const ul = document.createElement("ul");
-    for (const [i, t] of songs) {
-      ul.appendChild(makeLibRow(t, i));
-    }
-    body.appendChild(ul);
-    frag.appendChild(head);
-    frag.appendChild(body);
-  }
-  el.libList.appendChild(frag);
+  el.libList.appendChild(grid);
 }
 
 let openArtist = null; // nombre del artista abierto (su página) o null
@@ -1958,96 +2021,57 @@ function applyArtistPhoto(img, name) {
 }
 
 function renderByArtist() {
-  const groups = new Map();
-  // cada artista por separado: una canción con dos artistas sale en los dos
-  const display = new Map(); // clave en minúsculas -> nombre tal como se ve
-  for (const i of filtered) {
-    for (const name of splitArtists(library[i].artist)) {
-      const k = name.toLowerCase();
-      if (!display.has(k)) display.set(k, name);
-      const shown = display.get(k);
-      if (!groups.has(shown)) groups.set(shown, []);
-      groups.get(shown).push(i);
-    }
+  // cada artista por separado: una canción con dos artistas sale en los dos;
+  // la clave sin mayúsculas, el nombre tal como se ve la primera vez
+  const display = new Map();
+  const keyOf = (t) => splitArtists(t.artist).map((name) => {
+    const k = name.toLowerCase();
+    if (!display.has(k)) display.set(k, name);
+    return display.get(k);
+  });
+  const groups = buildGroups(filtered, library, keyOf, (t) => playCountOf(t.path));
+  for (const g of groups) g.last = g.name === "Sin artista";
+  const open = openArtist && groups.find((g) => g.name === openArtist);
+  if (open) {
+    const rows = open.items.map((i) => richRow(library[i], null));
+    collectionPage({ title: open.name, sub: countText(open.count), art: library[open.items[0]].path, photo: true, rows, onBack: () => { openArtist = null; renderLib(); } });
+    return;
   }
-  if (openArtist && groups.has(openArtist)) return renderArtistPage(openArtist, groups.get(openArtist));
   openArtist = null;
-  const grid = document.createElement("div");
-  grid.className = "artist-grid";
-  const obs = ensureArtObserver();
-  const names = Array.from(groups.keys()).sort((a, b) => a.localeCompare(b, "es"));
-  names.forEach((name, n) => {
-    const items = groups.get(name);
-    const pill = document.createElement("button");
-    pill.type = "button";
-    pill.className = "artist-pill";
-    pill.style.setProperty("--i", String(Math.min(n, 10)));
-    const av = document.createElement("span");
-    av.className = "artist-av";
-    const img = document.createElement("img");
-    img.alt = "";
-    img.dataset.art = library[items[0]].path;
-    av.appendChild(img);
-    obs.observe(img);
-    applyArtistPhoto(img, name);
-    const meta = document.createElement("span");
-    meta.className = "artist-meta";
-    const nm = document.createElement("span");
-    nm.className = "artist-name";
-    nm.textContent = name;
-    nm.title = name;
-    const ct = document.createElement("span");
-    ct.className = "artist-count";
-    ct.textContent = items.length === 1 ? "1 canción" : `${items.length} canciones`;
-    meta.append(nm, ct);
-    pill.append(av, meta);
-    pill.addEventListener("click", () => { openArtist = name; renderLib(); el.libList.scrollTop = 0; });
-    grid.appendChild(pill);
+  const { by, rev } = groupSort("artist");
+  const grid = collectionGrid();
+  sortGroups(groups, by, rev).forEach((g, n) => {
+    grid.appendChild(collectionPill({ n, name: g.name, sub: countText(g.count), art: library[g.items[0]].path, photo: true, onOpen: () => { openArtist = g.name; renderLib(); el.libList.scrollTop = 0; } }));
   });
   el.libList.appendChild(grid);
 }
 
-function renderArtistPage(name, items) {
-  const head = document.createElement("div");
-  head.className = "artist-head";
-  const back = document.createElement("button");
-  back.type = "button";
-  back.className = "icon-btn artist-back";
-  back.title = "Volver a los artistas";
-  back.setAttribute("aria-label", "Volver a los artistas");
-  back.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-chevron" /></svg>';
-  back.addEventListener("click", () => { openArtist = null; renderLib(); });
-  const av = document.createElement("span");
-  av.className = "artist-av big";
-  const img = document.createElement("img");
-  img.alt = "";
-  img.dataset.art = library[items[0]].path;
-  av.appendChild(img);
-  ensureArtObserver().observe(img);
-  applyArtistPhoto(img, name);
-  const meta = document.createElement("span");
-  meta.className = "artist-meta";
-  const nm = document.createElement("strong");
-  nm.className = "artist-name";
-  nm.textContent = name;
-  const ct = document.createElement("span");
-  ct.className = "artist-count";
-  ct.textContent = items.length === 1 ? "1 canción" : `${items.length} canciones`;
-  meta.append(nm, ct);
-  head.append(back, av, meta);
-  el.libList.appendChild(head);
-  const ul = document.createElement("ul");
-  ul.className = "track-list artist-tracks";
-  for (const i of items) ul.appendChild(richRow(library[i], null));
-  el.libList.appendChild(ul);
+// 2026-11-26: el género de cada canción sale de lo que Enn sabe de ella (las
+// etiquetas del Sprint 3, las de la radio), no solo de la etiqueta del archivo:
+// lo bajado de YouTube trae «Music» en todas. Se pide al motor como mucho una
+// vez por minuto y al terminar una búsqueda de etiquetas.
+let richGenre = null;
+let richGenreAt = 0;
+function loadGenres() {
+  richGenreAt = Date.now();
+  invoke("library_genres")
+    .then((m) => {
+      richGenre = new Map(Object.entries(m || {}));
+      if (view === "genre") renderLib();
+    })
+    .catch(() => {});
 }
-
+function genreOf(t) {
+  if (richGenre) return richGenre.get(t.path) || "Sin género";
+  return (t.genre || "").trim() || "Sin género";
+}
 function renderByGenre() {
-  renderGrouped((t) => (t.genre || "").trim() || "Sin género", openGenreGroups);
+  if (Date.now() - richGenreAt > 60000) loadGenres();
+  renderGroupView("genre", genreOf, "Sin género");
 }
 
 function renderByYear() {
-  renderGrouped((t) => (t.year ? String(t.year) : "Sin año"), openYearGroups, true);
+  renderGroupView("year", (t) => (t.year ? String(t.year) : "Sin año"), "Sin año");
 }
 
 // ---- vista "Playlist"
@@ -2075,7 +2099,7 @@ async function renderPlaylists() {
     name.textContent = pl.name;
     const count = document.createElement("span");
     count.className = "pl-count";
-    count.textContent = `${pl.count} canción(es)`;
+    count.textContent = countText(pl.count);
     item.append(arrow, name, count);
     item.addEventListener("click", () => {
       expandedPl = expandedPl === pl.name ? null : pl.name;
@@ -2090,7 +2114,8 @@ async function renderPlaylists() {
       const tracks = await invoke("playlist_content", { name: pl.name });
       for (const t of tracks) {
         const li = rowEl(t);
-        li.addEventListener("click", () => {
+        li.addEventListener("click", (e) => {
+          if (e.detail > 1) return; // segundo clic de un doble clic
           const known = findInQueue(t.path);
           if (known >= 0) {
             playAtManual(known);
@@ -2211,6 +2236,7 @@ function setView(v) {
   if (v === "playlist") expandedPl = null;
   if (v !== "albums") openAlbum = null;
   if (v !== "artist") openArtist = null;
+  for (const k of Object.keys(openGroup)) if (k !== v) openGroup[k] = null;
   // pequeño crossfade al cambiar de pestaña: sin esto el contenido de la
   // lista se reemplazaba de golpe, se sentía más "página recargada" que app
   // Sprint 4: el contenido nuevo entra desde el lado de la pestaña elegida
@@ -2311,12 +2337,12 @@ async function openFiles() {
     const r = await invoke("probe_paths", { paths });
     if (r.tracks && r.tracks.length) {
       pushTracks(r.tracks);
-      toast(`${r.tracks.length} canción(es) agregada(s)`);
+      toast(plural(r.tracks.length, "canción agregada", "canciones agregadas"), "ok");
     } else {
       toast(`Ninguno se pudo leer: ${r.first_error || "?"}`);
     }
     if (r.failed && r.tracks.length) {
-      setTimeout(() => toast(`${r.failed} archivo(s) no legible(s): ${r.first_error || "?"}`), 1500);
+      setTimeout(() => toast(`${plural(r.failed, "archivo no legible", "archivos no legibles")}: ${r.first_error || "?"}`), 1500);
     }
   } catch (e) {
     toast(`Error: ${e}`);
@@ -2330,8 +2356,9 @@ function noteScan(r) {
   scanIssue = failed > 0 ? { failed, message: (r && r.first_error) || "" } : null;
 }
 
-async function addFolder() {
-  const dir = await dialogOpen({ directory: true });
+/// `given`: la carpeta ya elegida (bienvenida); si no, se pregunta.
+async function addFolder(given) {
+  const dir = typeof given === "string" ? given : await dialogOpen({ directory: true });
   if (!dir) return;
   try {
     const r = await invoke("lib_add", { folder: dir });
@@ -2350,7 +2377,7 @@ async function addFolder() {
   }
 }
 
-$("btn-folder").addEventListener("click", addFolder);
+$("btn-folder").addEventListener("click", () => addFolder());
 $("btn-files").addEventListener("click", openFiles);
 $("btn-batch-tags").addEventListener("click", () => {
   // el filtro de búsqueda es la "selección múltiple": exigir uno activo
@@ -2384,7 +2411,7 @@ async function savePlaylist() {
   if (!path) return;
   try {
     await invoke("playlist_save", { path, tracks: session });
-    toast("Playlist guardada");
+    toast("Playlist guardada", "ok");
   } catch (e) {
     toast(`No se pudo guardar: ${e}`);
   }
@@ -2572,6 +2599,7 @@ async function persistSettings() {
     dl_rate_kib: ui.dl_rate_kib,
     enrich_online: ui.enrich_online,
     lastfm_key: ui.lastfm_key,
+    tools_auto: ui.tools_auto,
   };
   try { await invoke("settings_set", { settings: s }); } catch {}
 }
@@ -2813,10 +2841,11 @@ try {
   window.__TAURI__.event.listen("enn://rg", (e) => {
     const { done, total, finished, path, lufs } = e.payload || {};
     if (rgStatus) rgStatus.textContent = finished ? "Análisis completo." : `Analizando… ${done} / ${total}`;
+    libWork("rg", finished ? null : { text: "Midiendo el volumen", done, total });
     if (path && typeof lufs === "number") noteLoudness(path, lufs);
     if (finished) {
       if (rgBtn) rgBtn.disabled = false;
-      if (rgManual) toast("Análisis de volumen completado");
+      if (rgManual) toast("Análisis de volumen completado", "ok");
       rgManual = false;
       if (rgAgain) { rgAgain = false; autoRgScan(); }
     }
@@ -2991,7 +3020,7 @@ document.addEventListener("enn:palette", () => {
 });
 
 // Sensibilidad de las barras (petición del propietario, 2026-11-13; ADR #158):
-// barra horizontal mínima abajo a la derecha del ecualizador grande. ×0,5 a
+// barra horizontal mínima en la cabecera del ecualizador grande. ×0,5 a
 // ×2, recordada en `enn.specSens`.
 let specSens = prefs.get("spectrum.sensitivity");
 (function sensBar() {
@@ -3029,7 +3058,10 @@ let specSens = prefs.get("spectrum.sensitivity");
   r.addEventListener("dblclick", () => { r.value = "1"; r.dispatchEvent(new Event("input")); });
   paint();
   wrap.append(ic, r, out);
-  host.appendChild(wrap);
+  // 2026-11-26: en la fila de arriba del ecualizador, a la derecha (antes
+  // flotaba abajo a la derecha y tapaba las bandas paramétricas)
+  const top = document.querySelector("#mix-eq-box .mix-eq-top");
+  (top || host).appendChild(wrap);
 })();
 
 // ---- mezclador: barras desde abajo, siempre visible en la columna derecha
@@ -3171,6 +3203,10 @@ let specSens = prefs.get("spectrum.sensitivity");
 // visualizador (ui/viz/), que en Simple se ve difuminado.
 let npOpen = false;
 function setNowPlayingArt(uri) {
+  // portada viva (Sprint 6): la misma carátula, de fondo cuando no hay video
+  // (si la capa aún no existe, la recoge al crearse)
+  coverUri = uri || null;
+  if (bgVideoRef) bgVideoRef.setCover(coverUri);
   const img = document.getElementById("np-art");
   const ph = document.getElementById("np-placeholder");
   if (!img || !ph) return;
@@ -3232,64 +3268,15 @@ function paintKicker() {
   });
 })();
 
-// ---------------------------------------------------------------- waveform (B7)
-const waveCanvas = document.getElementById("seek-wave");
-let wavePath = null;
-let waveData = null;
-
-/// La onda ocupaba toda la fila (incluidos los textos de tiempo) y la bola solo
-/// el centro: el azul no coincidía con la bola. Ahora el lienzo cubre justo el
-/// recorrido del centro de la bola (el ancho del deslizador menos la bola).
-const SEEK_THUMB = 13;
-function fitWave() {
-  if (!waveCanvas || !el.seek) return;
-  const left = el.seek.offsetLeft + SEEK_THUMB / 2;
-  const width = Math.max(0, el.seek.offsetWidth - SEEK_THUMB);
-  waveCanvas.style.left = `${left}px`;
-  waveCanvas.style.width = `${width}px`;
-  waveCanvas.style.right = "auto";
-  const px = Math.max(1, Math.round(width));
-  if (waveCanvas.width !== px) {
-    waveCanvas.width = px;
-    drawWave();
-  }
-}
-if (waveCanvas && "ResizeObserver" in window) {
-  new ResizeObserver(fitWave).observe(el.seek);
-  new ResizeObserver(fitWave).observe(waveCanvas.parentElement);
-}
-
-async function refreshWave(path) {
-  wavePath = path;
-  waveData = null;
-  fitWave();
-  if (!path) return;
-  try {
-    const peaks = await invoke("waveform", { path });
-    if (peaks && wavePath === path) {
-      waveData = peaks;
-      drawWave();
-    } else if (!peaks) {
-      // se está calculando: reintenta en unos segundos
-      setTimeout(() => { if (wavePath === path) refreshWave(path); }, 4000);
-    }
-  } catch {}
-}
-
-function drawWave() {
-  if (!waveCanvas) return;
-  const ctx = waveCanvas.getContext("2d");
-  const W = waveCanvas.width, H = waveCanvas.height;
-  ctx.clearRect(0, 0, W, H);
-  if (!waveData || !duration) return;
-  const n = waveData.length;
-  const playedX = (pos / duration) * W;
-  for (let i = 0; i < n; i++) {
-    const x = (i / n) * W;
-    const h = Math.max(1, (waveData[i] / 255) * H);
-    ctx.fillStyle = x <= playedX ? "#4a9eff" : "rgba(128,128,128,0.6)";
-    ctx.fillRect(x, (H - h) / 2, Math.max(1, W / n - 1), h);
-  }
+// ---------------------------------------------------------------- barra de posición
+// 2026-11-24, estilo A (elegido por el propietario): barra fina con lo ya
+// sonado pintado (`--sp`). La onda que había debajo (B7) se quita, y con ella
+// el cálculo de picos de cada canción al empezar.
+function paintSeek() {
+  const v = Number(el.seek.value) || 0;
+  if (v === paintSeek.shown) return; // propiedad y no `let`: se llama antes de llegar aquí
+  paintSeek.shown = v;
+  el.seek.style.setProperty("--sp", `${v / 10}%`);
 }
 
 // ---------------------------------------------------------------- volumen / seek
@@ -3334,7 +3321,8 @@ function drawWave() {
 let volFactor = 1; // factor lineal de normalización de la pista que suena
 let volAnim = 0;
 function shownVolume() {
-  return Math.max(0, Math.min(150, Math.round(ui.volume * volFactor * 100)));
+  // posición perceptiva (volume.js): la barra ya no es una amplitud lineal
+  return posForMaster(ui.volume, volFactor);
 }
 function paintVolume(n) {
   el.volume.value = String(n);
@@ -3365,7 +3353,9 @@ el.volume.addEventListener("input", () => {
   cancelAnimationFrame(volAnim);
   volAnim = 0;
   const shown = Number(el.volume.value);
-  const v = Math.max(0, Math.min(1.5, shown / 100 / (volFactor || 1)));
+  // 2026-11-24: curva perceptiva y sin tope que deje un tramo muerto con las
+  // canciones normalizadas (antes: lineal y con tope 1,5)
+  const v = masterFor(shown, volFactor || 1);
   ui.volume = v;
   el.volNum.textContent = String(shown);
   invoke("set_volume", { volume: v });
@@ -3374,6 +3364,7 @@ el.volume.addEventListener("input", () => {
 
 el.seek.addEventListener("input", () => {
   seeking = true;
+  paintSeek();
   if (duration) el.tCur.textContent = fmtTime((Number(el.seek.value) / 1000) * duration);
 });
 // Clic en un punto de la barra (no arrastre): la bola y el progreso viajan
@@ -3397,7 +3388,7 @@ let seekAnim = 0;
       const v = k >= 1 ? to : start + (to - start) * s;
       el.seek.value = String(Math.round(v));
       pos = (v / 1000) * duration;
-      drawWave();
+      paintSeek();
       seekAnim = k < 1 ? requestAnimationFrame(step) : 0;
     };
     seekAnim = requestAnimationFrame(step);
@@ -3405,6 +3396,8 @@ let seekAnim = 0;
 })();
 
 el.seek.addEventListener("change", () => {
+  // el video sincronizado se recoloca 150 ms después de soltar la barra
+  setTimeout(() => bgVideo.syncNow(), 150);
   if (!duration) { seeking = false; return; }
   const to = (Number(el.seek.value) / 1000) * duration;
   // el almacén cuenta lo escuchado de verdad, no la posición
@@ -3609,6 +3602,8 @@ function applyStatus(s) {
   if (s.state) engineState = s.state;
   playing = s.state === "playing";
   pos = s.pos || 0;
+  posAt = performance.now();
+  videoStatus(s);
   updatePlayBtn();
   updateQualityBadge(s);
   // se escribe solo al cambiar: tocar el atributo cada 250 ms invalidaría
@@ -3635,10 +3630,8 @@ function applyStatus(s) {
     lastArtPath = s.path;
     restPainted = false;
     setMiniArt(s.path);
-    refreshWave(s.path);
   } else if (!s.path && lastArtPath) {
     hideMiniArt();
-    refreshWave(null);
   }
   duration = effDur;
   if (duration) {
@@ -3648,7 +3641,7 @@ function applyStatus(s) {
     }
     el.tCur.textContent = fmtTime(s.pos || 0);
     el.tDur.textContent = fmtTime(duration);
-    drawWave();
+    paintSeek();
   }
   markPlayingRow();
 }
@@ -3714,7 +3707,7 @@ function setupDragDrop() {
           const r = await invoke("probe_paths", { paths });
           const n = pushTracks(r.tracks || []);
           if (!n && r.failed) toast(`Archivos no legibles: ${r.first_error || "?"}`);
-          else if (n) toast(`${n} canción(es) agregada(s)`);
+          else if (n) toast(plural(n, "canción agregada", "canciones agregadas"), "ok");
         } catch (e) {
           toast(`Error: ${e}`);
         }
@@ -3837,7 +3830,7 @@ function applyLibWidth(w) {
 /// la ventana es más pequeña se recorta lo justo para que quepa y, al volver a
 /// agrandarla, se recupera el ancho que el propietario eligió.
 function reapplyLibW() {
-  applyLibWidth(prefs.get("library.width") || 320);
+  applyLibWidth(prefs.get("library.width") || 400);
 }
 
 function saveLibW(w) {
@@ -3883,7 +3876,7 @@ libResize.addEventListener("pointerdown", (e) => {
 libResize.addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
   e.preventDefault();
-  const cur = parseFloat(getComputedStyle($("app")).getPropertyValue("--libw")) || 320;
+  const cur = parseFloat(getComputedStyle($("app")).getPropertyValue("--libw")) || 400;
   const next = cur + (e.key === "ArrowLeft" ? (e.shiftKey ? 40 : 10) : -(e.shiftKey ? 40 : 10));
   applyLibWidth(next);
   saveLibW(next);
@@ -3965,7 +3958,7 @@ $("btn-dl-dir").addEventListener("click", async () => {
   try {
     const ok = await invoke("set_download_dir", { dir });
     el.dlTarget.textContent = `La música se guardará en: ${ok}`;
-    toast("Carpeta de descarga actualizada");
+    toast("Carpeta de descarga actualizada", "ok");
   } catch (e) {
     toast(`No se pudo cambiar la carpeta: ${e}`);
   }
@@ -4089,6 +4082,13 @@ async function onDlTask(t) {
     seen.dup = true;
     toast(`Ya tienes algo parecido a "${t.title}" en tu biblioteca`);
   }
+  // prueba sin conexión (2026-11-26): el motivo solo salía al pasar el ratón
+  // por el botón rojo; ahora un aviso, una vez por tarea (no si se canceló)
+  if (t.state === "error" && !seen.err && !/cancelad/i.test(t.error || "")) {
+    seen.err = true;
+    const name = t.title || "la canción";
+    toast(isOfflineError(t.error) ? `No se pudo descargar «${name}»: sin conexión a internet` : `No se pudo descargar «${name}»: ${t.error || "error desconocido"}`, "error");
+  }
   if (t.state !== "done" || !t.path || seen.done) return;
   seen.done = true;
   try {
@@ -4169,6 +4169,13 @@ function dlBanner(text, actions) {
 $("btn-dl-cancel-all")?.addEventListener("click", () => {
   invoke("download_cancel_all").then(() => toast("Descargas canceladas")).catch((e) => toast(String(e)));
 });
+
+// Sprint 6: barra de descarga del video de fondo (abajo a la izquierda)
+(function videoBarEvents() {
+  const bar = mountVideoBar(document.body, { avoid: () => document.getElementById("queue-panel") });
+  const ev = window.__TAURI__ && window.__TAURI__.event;
+  if (ev) ev.listen("video://dl", (e) => { if (e && e.payload) bar.push(e.payload); });
+})();
 
 (function dlEvents() {
   const ev = window.__TAURI__ && window.__TAURI__.event;
@@ -4363,6 +4370,7 @@ el.libList.addEventListener("contextmenu", (e) => {
     },
     { label: "ℹ Propiedades", fn: () => showProps(t) },
     { label: "✎ Editar etiquetas…", fn: () => showTagEditor(t) },
+    ...(videoMode() ? [{ label: "▣ Video de fondo…", fn: () => videoSubmenu(t, e.clientX, e.clientY) }] : []),
   ]);
 });
 
@@ -4411,7 +4419,7 @@ function showTagEditor(t) {
       });
       propsEl.classList.add("hidden");
       body.style.display = "";
-      toast("Etiquetas guardadas");
+      toast("Etiquetas guardadas", "ok");
       await reloadLibrary();
     } catch (e) {
       toast(`No se pudo guardar: ${e}`);
@@ -4736,6 +4744,106 @@ const vizFeed = new VizFeed(invoke);
 const viz = initViz({ invoke, look: bgLook(), feed: vizFeed });
 for (const id of ["background.kind", "background.intensity", "background.blur"]) prefs.on(id, () => viz.setLook(bgLook()));
 
+// ---------------------------------------------------------------- video de fondo (Sprint 6)
+const bgVideo = createBgVideo({
+  after: document.getElementById("viz"),
+  convertFileSrc: (f, scheme) => (window.__TAURI__.core.convertFileSrc ? window.__TAURI__.core.convertFileSrc(f, scheme) : f),
+  clock: () => ({ pos: playing ? pos + (performance.now() - posAt) / 1000 : pos, playing }),
+  log: (msg) => invoke("dbg_log", { msg }).catch(() => {}),
+});
+// «Fondo: Video» (de fábrica): el video de cada canción o su portada viva; con
+// Traza, Cinta o Ninguno no se baja ningún video. Con «Video» el visualizador
+// ya está parado (`backgroundLook` no tiene versión para él).
+const videoMode = () => prefs.get("background.kind") === "video";
+function bgVideoPrefs() {
+  bgVideo.setEnv({ videoMode: videoMode(), k: Math.max(0, Math.min(1, Number(prefs.get("background.intensity")) / 100)) });
+}
+bgVideoPrefs();
+bgVideoRef = bgVideo;
+bgVideo.setCover(coverUri);
+prefs.on("background.intensity", bgVideoPrefs);
+// más calidad: la canción que suena vuelve a pedir el suyo (si el guardado es
+// de menos, se baja de nuevo y se cambia con fundido)
+prefs.on("video.quality", () => {
+  if (videoMode()) videoAsked = null;
+});
+prefs.on("background.kind", () => {
+  bgVideoPrefs();
+  if (videoMode()) videoAsked = null; // pide el de la canción que suena
+  else bgVideo.clear();
+});
+(function bgVideoEnv() {
+  const b = document.body;
+  const sync = () => bgVideo.setEnv({ mode: b.dataset.mode || "simple", idle: b.dataset.idle === "1", mini: b.classList.contains("mini") });
+  new MutationObserver(sync).observe(b, { attributes: true, attributeFilter: ["data-mode", "data-idle", "class"] });
+  sync();
+  const ev = window.__TAURI__ && window.__TAURI__.event;
+  if (ev) {
+    ev.listen("video://ready", (e) => {
+      const v = e && e.payload;
+      const t = curIdx >= 0 ? session[curIdx] : null;
+      if (v && t && t.path === v.path) bgVideo.show(v);
+    });
+  }
+})();
+/// Canción nueva: fuera el video anterior; el suyo se pide en cuanto suena y
+/// el motor sabe su duración (`videoStatus`). Así vale para cualquier forma de
+/// empezar una canción, también reanudar la que quedó cargada al abrir Enn.
+let videoAsked = null;
+let videoPlaying = null;
+// T5: al cambiar de canción el video de antes sigue (sin sincronía) hasta saber
+// qué va: si la nueva tiene video, se cruzan; si no, entra su portada viva.
+let videoPeeked = null;
+const videoHeight = () => Number(prefs.get("video.quality")) || 1080;
+function videoSong(path) {
+  if (path !== videoAsked) bgVideo.hold();
+  videoAsked = null;
+  videoPeeked = null;
+}
+function videoStatus(s) {
+  if (videoPlaying !== playing) {
+    videoPlaying = playing;
+    bgVideo.onPlayback();
+  }
+  if (!videoMode() || !playing || !s.path) return;
+  videoPreload(s);
+  videoAhead(s);
+  if (s.path === videoAsked || !(s.dur > 0)) return;
+  const p = s.path;
+  videoAsked = p;
+  invoke("video_for", { path: p, duration: s.dur, height: videoHeight() })
+    .then((v) => {
+      const t = curIdx >= 0 ? session[curIdx] : null;
+      if (!t || t.path !== p) return;
+      if (v) bgVideo.show(v);
+      else bgVideo.clear();
+    })
+    .catch(() => {});
+}
+/// 2026-11-26: con la canción ya sonando 15 s (o en su último minuto, si es
+/// corta), se baja por adelantado el video de la siguiente de la cola, como
+/// YouTube Music: así empieza con su video ya puesto. Una vez por canción; el
+/// motor respeta el tope de espacio y la conexión de uso medido.
+let videoAheadAsked = null;
+function videoAhead(s) {
+  if (!(s.dur > 0) || !((s.pos || 0) >= 15 || s.dur - (s.pos || 0) < 60)) return;
+  const nx = curIdx >= 0 ? session[curIdx + 1] : null;
+  if (!nx || !nx.path || nx.path === videoAheadAsked) return;
+  videoAheadAsked = nx.path;
+  invoke("video_for", { path: nx.path, duration: 0, height: videoHeight(), ahead: true }).catch(() => {});
+}
+/// 5 s antes del final, deja preparado el video de la próxima (solo si ya está
+/// guardado: no adelanta descargas) para que el cruce sea inmediato.
+function videoPreload(s) {
+  if (!(s.dur > 0) || s.dur - (s.pos || 0) > 5) return;
+  const nx = curIdx >= 0 ? session[curIdx + 1] : null;
+  if (!nx || !nx.path || nx.path === videoPeeked) return;
+  videoPeeked = nx.path;
+  invoke("video_for", { path: nx.path, duration: 0, height: videoHeight(), peek: true })
+    .then((v) => { if (v) bgVideo.preload(v); })
+    .catch(() => {});
+}
+
 // ---------------------------------------------------------------- destello de bordes (Sprint 5, T5)
 // Cuatro franjas fijas con su degradado ya pintado (styles.css): por fotograma
 // solo cambia su opacidad, que resuelve la tarjeta gráfica sin repintar. La
@@ -4792,13 +4900,56 @@ function edgeFrame() {
 }
 vizFeed.onOnsets((ons, la) => {
   if (!edgeOk()) return;
-  edge.push(ons, la, prefs.get("edge.intensity") / 100);
-  if (!edgeRaf) edgeRaf = requestAnimationFrame(edgeFrame);
+  edge.push(ons, la);
+  if (!edgeBeatTimer) scheduleBeat();
 });
+
+/// Al compás (2026-11-24): un temporizador espera al siguiente pulso, lo
+/// enciende y espera al siguiente. Si el reloj aún no sabe dónde cae (sin BPM
+/// ni golpes) o hay silencio, se para; el siguiente golpe lo vuelve a armar.
+let edgeBeatTimer = 0;
+let beatSong = { name: "", bpm: null, logged: false };
+function scheduleBeat() {
+  clearTimeout(edgeBeatTimer);
+  edgeBeatTimer = 0;
+  if (!edgeOk()) return;
+  const now = vizClock() * 1000;
+  const nb = edge.nextBeat(now);
+  if (nb === null) return;
+  edgeBeatTimer = setTimeout(() => {
+    edgeBeatTimer = 0;
+    if (!edgeOk()) return;
+    if (edge.fire(vizClock() * 1000, prefs.get("edge.intensity") / 100) && !beatSong.logged) {
+      beatSong.logged = true;
+      const src = beatSong.bpm ? `${Math.round(beatSong.bpm)} BPM (Deezer)` : "sin BPM: estimado de los graves";
+      invoke("dbg_log", { msg: `BEAT ${beatSong.name}: ${src} → pulso cada ${Math.round(edge.period())} ms` }).catch(() => {});
+    }
+    if (!edgeRaf) edgeRaf = requestAnimationFrame(edgeFrame);
+    scheduleBeat();
+  }, Math.max(0, nb - now));
+}
+/// Al empezar cada canción: su BPM (Deezer, Sprint 3) o, si no lo hay, se
+/// estimará de los graves.
+function edgeSong(path) {
+  clearTimeout(edgeBeatTimer);
+  edgeBeatTimer = 0;
+  edge.setBpm(null);
+  beatSong = { name: String(path).split(/[\\/]/).pop(), bpm: null, logged: false };
+  const mine = beatSong;
+  invoke("track_bpm", { path })
+    .then((b) => {
+      if (beatSong !== mine) return; // ya suena otra
+      mine.bpm = b ?? null;
+      edge.setBpm(mine.bpm);
+    })
+    .catch(() => {});
+}
 /// Sin visualizador que pida el análisis (fondo «Ninguno» o intensidad 0), el
 /// destello lo pide él: 30 veces por segundo y solo mientras puede dibujarse.
 function syncEdge() {
   if (!edgeOk()) {
+    clearTimeout(edgeBeatTimer);
+    edgeBeatTimer = 0;
     edge.clear();
     if (edgePoll) {
       clearInterval(edgePoll);
@@ -5262,6 +5413,8 @@ function goView(v, tab) {
   if (v !== was && (v === "library" || v === "downloads")) panelIn(v);
   if (v === "library") libFirstEntrance();
   if (v === "downloads") {
+    // la tarjeta de recomendaciones tapaba los resultados (prueba 2026-11-26)
+    if (recoCardRef && recoCardRef.open) recoCardRef.hide();
     refreshDlTarget();
     syncDlTasks();
     refreshDupCache();
@@ -5452,6 +5605,9 @@ for (const n of document.querySelectorAll(".nav-item")) {
       }
       return;
     }
+    // 2026-11-26: elegir otra vista con el panel plegado lo despliega (antes
+    // se cambiaba de vista sin que se viera nada)
+    if (k !== "downloads" && libPane && libPane.classList.contains("collapsed")) setLibCollapsed(false);
     if (k === "nowplaying" || k === "downloads") goView(k);
     else {
       goView("library", k);
@@ -5648,6 +5804,7 @@ async function init() {
     document.addEventListener("visibilitychange", pollNow);
     pollLoop();
 
+    let lastEndedSeq = null;
     async function pollStateInline() {
       let s;
       try {
@@ -5675,8 +5832,12 @@ async function init() {
       // el hueco entre una canción y la siguiente no apaga los colores
       idlePolls = s.state === "idle" ? idlePolls + 1 : 0;
       if (idlePolls >= 2 && !playPending) applyIdle();
+      // 2026-11-25: solo es el final si el motor contó un final de verdad; un
+      // «stop» (Ctrl+Alt+S) también lo deja en reposo (trackend.js)
+      const end = trackEnd(lastEndedSeq, wasPlaying, s);
+      lastEndedSeq = end.seq;
       if (nowPlaying !== wasPlaying) {
-        if (wasPlaying && s.state === "idle" && !suppressNext) onEnded();
+        if (end.ended && !suppressNext) onEnded();
         suppressNext = false;
         wasPlaying = nowPlaying;
       }
@@ -5755,14 +5916,16 @@ async function init() {
         dl_rate_kib: s.dl_rate_kib ?? 0,
         enrich_online: s.enrich_online ?? true,
         lastfm_key: s.lastfm_key ?? "",
+        tools_auto: s.tools_auto ?? true,
       };
       if ($("set-enrich")) $("set-enrich").checked = ui.enrich_online;
+      if ($("set-tools-auto")) $("set-tools-auto").checked = ui.tools_auto;
       if ($("set-lastfm")) $("set-lastfm").value = ui.lastfm_key;
       if ($("set-dl-parallel")) $("set-dl-parallel").value = String(ui.dl_parallel);
       if ($("set-dl-rate")) $("set-dl-rate").value = String(ui.dl_rate_kib);
       lastSavedBands = ui.bands.slice();
-      el.volume.value = String(Math.round(ui.volume * 100));
-      el.volNum.textContent = String(Math.round(ui.volume * 100));
+      el.volume.value = String(posForMaster(ui.volume, 1));
+      el.volNum.textContent = String(posForMaster(ui.volume, 1));
       const rgBox = document.getElementById("mix-rg");
       if (rgBox) rgBox.checked = ui.rg_norm;
       const rgAlbumBox = document.getElementById("mix-rg-album");
@@ -5802,7 +5965,8 @@ async function init() {
 /// Prueba de reproducción con el motor real (`--bench-play`, Sprint 1). Pone
 /// dos canciones a volumen 0 y comprueba que la primera arranca, que avanza,
 /// cuánto tardan pausa y reanudación, y que al terminar la primera empieza
-/// sola la segunda (el camino de los eventos del motor). Deja el resultado en
+/// sola la segunda (el camino de los eventos del motor) y que, con el Fade
+/// subido a mitad de una canción, la tercera entra con cruce (issue #7). Deja el resultado en
 /// el informe y cierra la app. No toca la cola guardada ni el volumen guardado.
 async function playSmoke() {
   const out = { ok: false, pasos: {} };
@@ -5815,6 +5979,15 @@ async function playSmoke() {
     }
     return -1;
   };
+  // mide la cola tal cual: la radio (que manda sobre la cola, ADR #154) y la
+  // repetición se apagan mientras dura, sin guardarlo, y vuelven al acabar
+  // el Fade también: la primera canción se carga con 0 (para el caso del #7)
+  const saved = { radioOn, repeatMode, fade: ui.fade_secs };
+  radioOn = false;
+  repeatMode = 0;
+  benchQuiet = true;
+  ui.fade_secs = 0;
+  await invoke("set_fade", { seconds: 0 }).catch(() => {});
   try {
     await until(() => library.length > 0, 8000);
     const cand = library.filter((x) => x.path && x.dur && x.dur >= 20).sort((a, b) => a.dur - b.dur);
@@ -5851,10 +6024,40 @@ async function playSmoke() {
     out.carga.audio = a2;
     out.carga.cortes = (a2.late || 0) - lateBefore;
     out.ok = out.ok && out.carga.cortes === 0;
+    // issue #7: la segunda se cargó con Fade 0; se sube a 2 s a mitad y la
+    // tercera debe entrar con cruce (el motor la toma), no tras un final
+    // seguido de un play desde 0
+    const c = cand[2];
+    if (c) {
+      session.push(c);
+      ui.fade_secs = 2;
+      await invoke("set_fade", { seconds: 2 });
+      const xf0 = xfadeCount;
+      const end0 = endedCount;
+      await invoke("seek_to", { seconds: Math.max(0, b.dur - 6) });
+      const ms = await until(() => currentPath === c.path && engineState === "playing", 12000);
+      out.cruce = {
+        ms,
+        entra_en_s: Math.round(pos * 100) / 100,
+        cruces: xfadeCount - xf0,
+        finales: endedCount - end0,
+      };
+      // con cruce la nueva ya lleva ~2 s sonando al tomar el mando; sin él
+      // (solo el relevo sin hueco al final) entraría desde 0
+      out.ok = out.ok && ms >= 0 && out.cruce.cruces === 1 && out.cruce.finales === 0 &&
+        out.cruce.entra_en_s >= 1;
+    } else {
+      out.cruce = "sin probar: hacen falta 3 canciones de 20 s o más";
+    }
     await invoke("stop");
   } catch (e) {
     out.error = String(e && e.message || e);
   }
+  radioOn = saved.radioOn;
+  repeatMode = saved.repeatMode;
+  ui.fade_secs = saved.fade;
+  await invoke("set_fade", { seconds: saved.fade }).catch(() => {});
+  benchQuiet = false;
   try { await invoke("perf_note", { key: "reproduccion", value: out }); } catch {}
   perfMark("reproduccion-medida");
 }
@@ -5974,8 +6177,8 @@ async function recoTick(s) {
 }
 async function recoStep(s) {
   if (!recoFor || recoFor.path !== s.path || recoCard.open || recoFor.done) return;
-  // no sale en modo mini (ventana de 430×90), con un diálogo o menú abierto, ni en vista previa
-  const blocked = previewOn || document.body.classList.contains("mini") || !!document.querySelector("dialog[open]") || !$("ctx").classList.contains("hidden");
+  // no sale en modo mini (ventana de 430×90), con un diálogo o menú abierto, en vista previa ni con Descargas abierto
+  const blocked = previewOn || shell.view === "downloads" || document.body.classList.contains("mini") || !!document.querySelector("dialog[open]") || !$("ctx").classList.contains("hidden");
   if (!recoFor.data) {
     if (recoFor.asked || (s.pos || 0) < 6) return;
     recoFor.asked = true;
@@ -6109,21 +6312,140 @@ async function recoStep(s) {
   const stat = $("enrich-status");
   const now = $("btn-enrich-now");
   if (online) online.addEventListener("change", () => { ui.enrich_online = online.checked; persistSettings(); });
+  const toolsAuto = $("set-tools-auto");
+  if (toolsAuto) toolsAuto.addEventListener("change", () => { ui.tools_auto = toolsAuto.checked; persistSettings(); });
   if (key) key.addEventListener("change", () => { ui.lastfm_key = key.value.trim(); persistSettings(); });
+  // prueba sin conexión (2026-11-26): la pasada sin red no lo decía
+  let lastOffline = false;
   const paint = async () => {
     if (!stat) return;
     try {
       const s = await invoke("enrich_status");
-      stat.textContent = s.running ? `Buscando etiquetas… (${s.tagged} de ${s.total})` : `${s.tagged} de ${s.total} pistas con etiquetas reales`;
+      const off = lastOffline ? " · sin conexión, se reintenta en una hora" : "";
+      stat.textContent = s.running ? `Buscando etiquetas… (${s.tagged} de ${s.total})` : `${s.tagged} de ${s.total} pistas con etiquetas reales${off}`;
     } catch (e) { stat.textContent = String(e); }
   };
   $("btn-settings")?.addEventListener("click", paint);
   if (now) now.addEventListener("click", () => { invoke("enrich_now").catch(() => {}); setTimeout(paint, 300); });
   const ev = window.__TAURI__ && window.__TAURI__.event;
   if (ev) {
-    ev.listen("enrich://progress", (e) => { if (stat && e.payload) stat.textContent = `Buscando etiquetas… (${e.payload.done} de ${e.payload.total})`; });
-    ev.listen("enrich://done", () => paint());
+    ev.listen("enrich://progress", (e) => {
+      if (!e.payload) return;
+      if (stat) stat.textContent = `Buscando etiquetas… (${e.payload.done} de ${e.payload.total})`;
+      libWork("tags", e.payload.done < e.payload.total ? { text: "Buscando géneros", done: e.payload.done, total: e.payload.total } : null);
+    });
+    ev.listen("enrich://done", (e) => {
+      libWork("tags", null); lastOffline = !!(e && e.payload && e.payload.offline); paint(); richGenreAt = 0; });
   }
+})();
+
+// ---------------------------------------------------------------- Ajustes → Videos de fondo (Sprint 6)
+// Cuántos hay y cuánto ocupan, el tope de espacio, la conexión de uso medido
+// y «Borrar todos». Los ajustes viven en prefs y se mandan al motor.
+const fmtBytes = (b) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1).replace(".", ",")} GB` : `${Math.round(b / 1024 ** 2)} MB`);
+function videoEngineSettings() {
+  invoke("video_settings", { capMb: Number(prefs.get("video.capMb")) || 2048, allowMetered: !!prefs.get("video.metered") }).catch(() => {});
+}
+videoEngineSettings();
+prefs.on("video.capMb", videoEngineSettings);
+prefs.on("video.metered", videoEngineSettings);
+(function videoSettings() {
+  const stats = $("video-stats"), cap = $("set-video-cap"), met = $("set-video-metered"), clr = $("btn-video-clear");
+  if (!stats || !cap || !met || !clr) return;
+  const paint = async () => {
+    cap.value = String(prefs.get("video.capMb"));
+    met.checked = !!prefs.get("video.metered");
+    try {
+      const s = await invoke("video_stats");
+      const n = s.count === 1 ? "1 video" : `${s.count} videos`;
+      stats.textContent = `${n} · ${fmtBytes(s.bytes)} de ${fmtBytes(s.cap)}${s.metered ? " · conexión de uso medido" : ""}`;
+    } catch (e) {
+      stats.textContent = String(e);
+    }
+  };
+  $("btn-settings")?.addEventListener("click", paint);
+  cap.addEventListener("change", () => { prefs.set("video.capMb", cap.value); setTimeout(paint, 300); });
+  met.addEventListener("change", () => prefs.set("video.metered", met.checked));
+  clr.addEventListener("click", async () => {
+    clr.disabled = true;
+    try {
+      const n = await invoke("video_clear_all");
+      bgVideo.clear();
+      videoAsked = null;
+      toast(n ? `${n === 1 ? "1 video borrado" : `${n} videos borrados`}` : "No había videos");
+    } catch (e) {
+      toast(String(e));
+    }
+    clr.disabled = false;
+    paint();
+  });
+})();
+
+/// Menú de la canción → «Video de fondo…»: otro video, sin video en esta
+/// canción, o volver a usarlo. Si es la que suena, se aplica al momento.
+function videoSubmenu(t, x, y) {
+  const act = (action, msg) => async () => {
+    try {
+      await invoke("video_song", { path: t.path, action });
+      const cur = curIdx >= 0 ? session[curIdx] : null;
+      if (cur && cur.path === t.path) {
+        bgVideo.clear();
+        videoAsked = null;
+      }
+      toast(msg);
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+  openCtx(x, y, [
+    { label: "Buscar otro video", fn: act("other", "Se buscará otro video") },
+    { label: "Sin video en esta canción", fn: act("off", "Esta canción ya no usará video") },
+    { label: "Volver a usar video", fn: act("on", "Se buscará su video") },
+  ]);
+}
+
+// ---------------------------------------------------------------- errores de la interfaz al registro (Sprint 7)
+// Excepciones sin atrapar, promesas rechazadas y lo que bloquea la CSP van a
+// `enn.log` como avisos (y de ahí, tapados, al diagnóstico). Como mucho 20
+// por sesión, para que un error en bucle no llene el registro.
+(function uiErrorsToLog() {
+  let left = 20;
+  const send = (kind, msg) => {
+    if (left <= 0) return;
+    left--;
+    invoke("dbg_log", { msg: `${kind}: ${String(msg).slice(0, 400)}`, level: "warn" }).catch(() => {});
+  };
+  addEventListener("error", (e) => send("error", `${e.message} (${(e.filename || "").split("/").pop()}:${e.lineno})`));
+  addEventListener("unhandledrejection", (e) => send("promesa", e.reason && e.reason.stack ? e.reason.stack.split("\n")[0] : e.reason));
+  addEventListener("securitypolicyviolation", (e) => send("csp", `${e.effectiveDirective} bloqueó ${e.blockedURI.split("?")[0].slice(0, 80)}`));
+})();
+
+// ---------------------------------------------------------------- Ajustes → Acerca de (Sprint 7)
+// Versión y «Copiar diagnóstico»: el motor junta versión, sistema, audio y
+// los últimos avisos ya tapados; aquí se añade el estado de la interfaz. Se
+// copia al portapapeles y nunca se envía.
+(function aboutSettings() {
+  const ver = $("about-version"), btn = $("btn-diag");
+  if (!ver || !btn) return;
+  const appApi = window.__TAURI__ && window.__TAURI__.app;
+  if (appApi && appApi.getVersion) appApi.getVersion().then((v) => { ver.textContent = `Enn ${v}`; }).catch(() => {});
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    const b = document.body;
+    const ui = [
+      ["Interfaz", `${b.dataset.mode || "?"} · ${innerWidth}×${innerHeight} a ${devicePixelRatio}x`],
+      ["Fondo", `${prefs.get("background.kind")} · video ${prefs.get("video.quality")}p`],
+      ["Movimiento reducido", matchMedia("(prefers-reduced-motion: reduce)").matches ? "sí" : "no"],
+    ];
+    try {
+      const text = await invoke("diagnostics", { ui });
+      await navigator.clipboard.writeText(text);
+      toast("Diagnóstico copiado: pégalo en tu informe", "ok");
+    } catch (e) {
+      toast(`No se pudo copiar el diagnóstico: ${e}`);
+    }
+    btn.disabled = false;
+  });
 })();
 
 // ---------------------------------------------------------------- Ajustes → Descargas (Sprint 2)
@@ -6242,4 +6564,166 @@ init();
     document.body.appendChild(frame);
     frame.addEventListener("load", () => frame && frame.focus());
   });
+})();
+
+// ---------------------------------------------------------------- análisis en segundo plano (Sprint 7, T4)
+// Bajo la cuenta de canciones: qué se está analizando y cuánto falta. Nunca
+// bloquea; si hay dos trabajos a la vez, se ve el primero que empezó.
+const libJobs = new Map();
+function libWork(kind, job) {
+  if (job && job.total > 0) libJobs.set(kind, job);
+  else libJobs.delete(kind);
+  const box = document.getElementById("lib-work");
+  if (!box) return;
+  const cur = libJobs.values().next().value;
+  box.hidden = !cur;
+  if (!cur) return;
+  document.getElementById("lib-work-text").textContent = `${cur.text} · ${cur.done} de ${cur.total}`;
+  document.getElementById("lib-work-bar").style.width = `${Math.round((100 * cur.done) / cur.total)}%`;
+}
+
+// ---------------------------------------------------------------- primer arranque y novedades (Sprint 7, T4)
+const welcome = mountWelcome({
+  pickFolder: () => dialogOpen({ directory: true }),
+  addFolder: (dir) => addFolder(dir),
+  goDownloads: () => goView("downloads"),
+  getNet: () => ({ enrich: ui.enrich_online !== false, video: prefs.get("background.kind") === "video", tools: ui.tools_auto !== false }),
+  setNet: ({ enrich, video, tools }) => {
+    ui.enrich_online = enrich;
+    ui.tools_auto = tools;
+    if ($("set-enrich")) $("set-enrich").checked = enrich;
+    if ($("set-tools-auto")) $("set-tools-auto").checked = tools;
+    persistSettings();
+    const kind = prefs.get("background.kind");
+    if (!video && kind === "video") prefs.set("background.kind", "traza");
+    if (video && kind !== "video") prefs.set("background.kind", "video");
+  },
+});
+(async function startScreens() {
+  let info;
+  try { info = await invoke("start_info"); } catch { return; }
+  // la biblioteca y los ajustes ya cargados (sin esto, getNet lee valores a medias)
+  await new Promise((r) => setTimeout(r, 600));
+  const which = startScreen(info, library.length);
+  if (which === "welcome") welcome.welcome();
+  else if (which === "whatsnew") welcome.whatsNew(info);
+})();
+
+// ---------------------------------------------------------------- actualizaciones (Sprint 7, T5)
+// Se buscan solas (motor, a los 30 s y cada 6 h) y se bajan en silencio; aquí
+// solo se avisa con un punto en Ajustes y «Reiniciar para actualizar».
+(function updatesUi() {
+  const st = $("upd-status");
+  const check = $("btn-upd-check");
+  const install = $("btn-upd-install");
+  const gear = $("btn-settings");
+  if (!st || !check || !install) return;
+  const when = (secs) => {
+    if (!secs) return "";
+    const d = new Date(secs * 1000);
+    return d.toLocaleString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  };
+  const paint = async () => {
+    let s;
+    try { s = await invoke("update_status"); } catch { return; }
+    install.hidden = !s.ready;
+    if (gear) gear.classList.toggle("has-update", !!s.ready);
+    check.disabled = !!s.checking;
+    st.title = s.ready ? `Tienes la ${s.current}; la ${s.ready} ya está bajada y comprobada` : "";
+    if (s.ready) st.textContent = `Enn ${s.ready} lista para instalar`;
+    else if (s.checking) st.textContent = "Buscando…";
+    else if (s.error) st.textContent = `No se pudo comprobar${s.last_check ? ` (${when(s.last_check)})` : ""}`;
+    else if (s.last_check) st.textContent = `Al día · comprobado ${when(s.last_check)}`;
+    else st.textContent = `Versión ${s.current}`;
+  };
+  check.addEventListener("click", async () => {
+    check.disabled = true;
+    st.textContent = "Buscando…";
+    try {
+      const v = await invoke("update_check");
+      toast(v ? `Enn ${v} está lista: reinicia para actualizar` : "Enn está al día", "ok");
+    } catch (e) {
+      // la búsqueda automática ya estaba en marcha: no es un fallo
+      if (/ya se está buscando/.test(String(e))) {
+        st.textContent = "Buscando…";
+        setTimeout(paint, 5000);
+        return;
+      }
+      toast(isOfflineError(e) ? "No se pudo buscar: sin conexión a internet" : `No se pudo buscar actualizaciones: ${e}`, "error");
+    }
+    paint();
+  });
+  install.addEventListener("click", async () => {
+    install.disabled = true;
+    st.textContent = "Instalando… Enn se volverá a abrir";
+    try { await invoke("update_install"); } catch (e) {
+      install.disabled = false;
+      toast(`No se pudo instalar: ${e}`, "error");
+      paint();
+    }
+  });
+  gear && gear.addEventListener("click", paint);
+  try {
+    window.__TAURI__.event.listen("update://ready", (e) => {
+      paint();
+      toast(`Enn ${e.payload} está lista: Ajustes → Reiniciar para actualizar`);
+    });
+  } catch {}
+  paint();
+})();
+
+// ---------------------------------------------------------------- licencias (Sprint 7, T6)
+// Los textos viven en ui/licenses/ (scripts/licenses.mjs genera los de Rust) y
+// se leen al abrir cada pestaña; nada sale del equipo.
+(function licensesUi() {
+  const dlg = $("licenses-dlg");
+  const open = $("btn-licenses");
+  const body = $("lic-body");
+  if (!dlg || !open || !body) return;
+  const cache = new Map();
+  const get = async (file) => {
+    if (!cache.has(file)) cache.set(file, fetch(`licenses/${file}`).then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status))))));
+    return cache.get(file);
+  };
+  async function show(tab) {
+    dlg.querySelectorAll(".lic-tab").forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
+    body.textContent = "Cargando…";
+    try {
+      if (tab.dataset.list) {
+        const list = JSON.parse(await get(tab.dataset.list));
+        const table = document.createElement("table");
+        table.className = "lic-list";
+        const cap = document.createElement("caption");
+        cap.className = "sd-title";
+        cap.style.textAlign = "left";
+        cap.textContent = `${list.length} bibliotecas de Rust dentro de Enn`;
+        table.appendChild(cap);
+        for (const c of list) {
+          const tr = document.createElement("tr");
+          for (const v of [c.name, c.version, c.license]) {
+            const td = document.createElement("td");
+            td.textContent = v;
+            tr.appendChild(td);
+          }
+          table.appendChild(tr);
+        }
+        body.textContent = "";
+        body.appendChild(table);
+      } else {
+        const pre = document.createElement("pre");
+        pre.textContent = await get(tab.dataset.file);
+        body.textContent = "";
+        body.appendChild(pre);
+      }
+      body.scrollTop = 0;
+    } catch (e) {
+      body.textContent = `No se pudo leer el texto: ${e.message || e}`;
+    }
+  }
+  dlg.querySelectorAll(".lic-tab").forEach((t) => t.addEventListener("click", () => show(t)));
+  open.addEventListener("click", () => {
+    dlg.showModal();
+    show(dlg.querySelector(".lic-tab"));
+  });
+  $("licenses-close").addEventListener("click", () => dlg.close());
 })();

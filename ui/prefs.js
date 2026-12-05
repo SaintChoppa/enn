@@ -51,6 +51,9 @@ function vizKind(raw) {
 ///   panel.hint     opcional: una línea de ayuda
 ///   panel.order    opcional: puesto dentro de su sección (si no, el del esquema)
 ///   experimental   la opción va a «Próximamente»
+///   oldDefault + defaultTag   el valor de fábrica cambió: quien aún tenía el
+///                  de antes (`oldDefault`) pasa al nuevo, una sola vez (la
+///                  marca `_def:<id>` = `defaultTag` viaja con lo guardado)
 /// Añadir una opción al panel es añadir aquí su entrada (y su efecto).
 export const PREFS_SCHEMA = [
   { id: "shell.mode", type: "choice", default: "simple", options: MODOS, section: "shell", since: "0.1", legacy: "enn.mode" },
@@ -61,8 +64,14 @@ export const PREFS_SCHEMA = [
   // la clave antigua guarda JSON { by, rev }: se reparte en dos preferencias
   { id: "library.sort", type: "choice", default: "mtime", options: ["mtime", "title", "artist", "album", "year", "dur", "plays"], section: "library", since: "0.1", legacy: "enn.libSort", fromLegacy: legacyJson("by") },
   { id: "library.sortRev", type: "toggle", default: false, section: "library", since: "0.1", legacy: "enn.libSort", fromLegacy: legacyJson("rev") },
+  // 2026-11-26: orden de las colecciones («count-» = invertido); ver collections.js
+  { id: "library.sortArtist", type: "string", default: "name", section: "library", since: "0.2" },
+  { id: "library.sortAlbum", type: "string", default: "name", section: "library", since: "0.2" },
+  { id: "library.sortGenre", type: "string", default: "count", section: "library", since: "0.2" },
+  { id: "library.sortYear", type: "string", default: "year", section: "library", since: "0.2" },
   { id: "library.layout", type: "choice", default: "rows", options: ["rows", "grid", "wheel", "compact"], section: "library", since: "0.1", legacy: "enn.libLayout" },
-  { id: "library.width", type: "number", default: 320, section: "library", since: "0.1", legacy: "enn.libW" },
+  // auditoría n.º 7 (2026-11-26): 400 px de fábrica; quien tenía los 320 de antes pasa a 400
+  { id: "library.width", type: "number", default: 400, section: "library", since: "0.1", legacy: "enn.libW", oldDefault: 320, defaultTag: "2026-11-26" },
   { id: "library.collapsed", type: "toggle", default: false, section: "library", since: "0.1", legacy: "enn.libCollapsed" },
   { id: "queue.width", type: "number", default: 330, section: "queue", since: "0.1", legacy: "enn.qw" },
   { id: "nowplaying.view", type: "choice", default: "stage", options: ["stage", "classic"], section: "nowplaying", since: "0.1", legacy: "enn.npView",
@@ -90,9 +99,19 @@ export const PREFS_SCHEMA = [
     panel: { group: "color", label: "Seguir el color de la canción", hint: "Si se apaga, siempre plata" } },
   { id: "color.waves", type: "choice", default: "ola", options: ["ola", "fundido"], section: "color", since: "0.2",
     panel: { group: "color", label: "Al cambiar de canción", labels: { ola: "Ola", fundido: "Solo fundido" } } },
-  // Fondo (el video llega en el Sprint 6)
-  { id: "background.kind", type: "choice", default: "traza", options: ["traza", "cinta", "ninguno"], section: "background", since: "0.2", legacy: "enn.viz", fromLegacy: vizKind,
-    panel: { group: "fondo", label: "Fondo", labels: { traza: "Traza", cinta: "Cinta", ninguno: "Ninguno" } } },
+  // Fondo: el video de cada canción (Sprint 6; de fábrica desde el 2026-11-25,
+  // a petición del propietario) o uno de los visualizadores
+  { id: "background.kind", type: "choice", default: "video", options: ["video", "traza", "cinta", "ninguno"], section: "background", since: "0.2", legacy: "enn.viz", fromLegacy: vizKind,
+    oldDefault: "traza", defaultTag: "2026-11-25",
+    panel: { group: "fondo", label: "Fondo", control: "segmented", labels: { video: "Video", traza: "Traza", cinta: "Cinta", ninguno: "Ninguno" },
+      hint: "Video: el de cada canción; si no tiene, su portada en movimiento" } },
+  // Sprint 6, T3–T4 (Ajustes → Videos de fondo): tope de espacio y conexión medida
+  { id: "video.capMb", type: "choice", default: "2048", options: ["1024", "2048", "5120", "10240"], section: "background", since: "0.2" },
+  { id: "video.metered", type: "toggle", default: false, section: "background", since: "0.2" },
+  // 2026-11-25: el propietario pidió más calidad → 1080p de fábrica (antes 480p)
+  { id: "video.quality", type: "choice", default: "1080", options: ["480", "720", "1080"], section: "background", since: "0.2",
+    panel: { group: "fondo", label: "Calidad del video", labels: { 480: "Ahorro", 720: "Alta", 1080: "Máxima" },
+      hint: "Más calidad, más espacio: Máxima (1080p) ≈ 12 MB por canción" } },
   { id: "background.intensity", type: "slider", default: 100, min: 0, max: 100, step: 5, section: "background", since: "0.2",
     panel: { group: "fondo", label: "Intensidad del fondo", unit: "%" } },
   { id: "background.blur", type: "slider", default: 8, min: 0, max: 24, step: 1, section: "background", since: "0.2", legacy: "enn.viz", fromLegacy: legacyJson("blur"),
@@ -100,7 +119,8 @@ export const PREFS_SCHEMA = [
   // Efectos: destello de bordes (encendido al 40 %, con limitador; Sprint 5, T5)
   { id: "edge.on", type: "toggle", default: true, section: "edge", since: "0.2",
     panel: { group: "efectos", order: 10, label: "Destello de bordes", hint: "Los bordes se encienden con los golpes de la música. Como mucho 3 veces por segundo" } },
-  { id: "edge.intensity", type: "slider", default: 40, min: 0, max: 100, step: 5, section: "edge", since: "0.2",
+  // 2026-11-24: de fábrica, 10 % (antes 40 %), a petición del propietario
+  { id: "edge.intensity", type: "slider", default: 10, min: 0, max: 100, step: 5, section: "edge", since: "0.2", oldDefault: 40, defaultTag: "2026-11-24",
     panel: { group: "efectos", order: 20, label: "Intensidad del destello", unit: "%" } },
   // el aviso de la primera vez que destella (no sale en el panel)
   { id: "edge.noticeSeen", type: "toggle", default: false, section: "edge", since: "0.2" },
@@ -278,6 +298,18 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
     return true;
   }
 
+  /// Valores de fábrica que cambiaron (ver `oldDefault` en el esquema).
+  function cambiosDeFabrica() {
+    for (const e of entradas.values()) {
+      if (!e.defaultTag) continue;
+      const marca = `_def:${e.id}`;
+      if (extras[marca] === e.defaultTag) continue;
+      extras[marca] = e.defaultTag;
+      if (Object.is(valores.get(e.id), e.oldDefault)) cambiar(e.id, e.default);
+      else escribirCopia();
+    }
+  }
+
   /// Arranque síncrono (antes del primer pintado): la copia; si no hay, lo
   /// antiguo, que queda copiado. No toca el motor.
   function loadSync() {
@@ -293,11 +325,13 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
       const faltan = new Set([...entradas.keys()].filter((id) => !Object.hasOwn(copia, id)));
       const migrated = faltan.size ? desdeAntiguo(faltan) : [];
       if (migrated.length) escribirCopia();
+      cambiosDeFabrica();
       return { source: fuente, migrated };
     }
     const migrated = desdeAntiguo();
     escribirCopia();
     fuente = migrated.length ? "legacy" : "none";
+    cambiosDeFabrica();
     return { source: fuente, migrated };
   }
 
@@ -338,6 +372,7 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
       escribirCopia();
       // una preferencia nueva (o de una versión anterior sin ella) se guarda
       if ([...entradas.keys()].some((id) => !Object.hasOwn(guardado, id))) programarGuardado();
+      cambiosDeFabrica();
       return { migrated: [], changed };
     }
 
@@ -363,6 +398,7 @@ export function createPrefs({ schema = PREFS_SCHEMA, legacyStorage = null, backe
       migrated.push(e.id);
     }
     if (migrated.length) programarGuardado();
+    cambiosDeFabrica();
     return { migrated };
   }
 

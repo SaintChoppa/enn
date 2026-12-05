@@ -271,7 +271,19 @@ pub fn probe_many(paths: &[PathBuf]) -> ProbeMany {
 }
 
 /// Escribe una lista `.m3u8` con los títulos incrustados cuando se conocen.
+/// Solo se escriben listas `.m3u` / `.m3u8` (Sprint 7, T2): la ruta llega de
+/// la interfaz y, sin esto, una página comprometida podría escribir un `.bat`
+/// con títulos elegidos en cualquier carpeta.
+pub fn is_playlist_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
+}
+
 pub fn write_m3u(path: &Path, tracks: &[Track]) -> Result<(), String> {
+    if !is_playlist_path(path) {
+        return Err("solo se guardan listas .m3u o .m3u8".into());
+    }
     let mut out = String::from("#EXTM3U\n");
     for t in tracks {
         if !t.title.is_empty() {
@@ -312,6 +324,17 @@ pub fn read_m3u(path: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn solo_se_escriben_listas_m3u() {
+        assert!(is_playlist_path(Path::new(r"C:\x\Mi lista.m3u")));
+        assert!(is_playlist_path(Path::new("a.M3U8")));
+        assert!(!is_playlist_path(Path::new(r"C:\x\inicio.bat")));
+        assert!(!is_playlist_path(Path::new("lista.m3u.exe")));
+        assert!(!is_playlist_path(Path::new("sin_extension")));
+        let e = write_m3u(Path::new("no.bat"), &[]).unwrap_err();
+        assert!(e.contains(".m3u"));
+    }
+
     use super::*;
 
     #[test]

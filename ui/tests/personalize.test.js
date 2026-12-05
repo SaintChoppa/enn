@@ -29,7 +29,7 @@ test("el panel trae las secciones del diseño, en su orden y con sus opciones", 
   assert.deepEqual(m.map((g) => g.title), ["Color", "Estilo", "Fondo", "Efectos", "Radio", "Recomendaciones"]);
   assert.deepEqual(ids(grupo(m, "color")), ["color.intensity", "color.follow", "color.waves"]);
   assert.deepEqual(ids(grupo(m, "estilo")), ["nowplaying.view"]);
-  assert.deepEqual(ids(grupo(m, "fondo")), ["background.kind", "background.intensity", "background.blur"]);
+  assert.deepEqual(ids(grupo(m, "fondo")), ["background.kind", "video.quality", "background.intensity", "background.blur"]);
   assert.deepEqual(ids(grupo(m, "efectos")), ["edge.on", "edge.intensity", "motion.level", "motion.feel", "idle.ms"]);
   assert.deepEqual(ids(grupo(m, "radio")), ["radio.variety", "radio.selection", "radio.coherence"]);
   assert.deepEqual(ids(grupo(m, "reco")), ["reco.frequency"]);

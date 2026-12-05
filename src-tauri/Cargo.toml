@@ -1,6 +1,6 @@
 [package]
 name = "enn"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 description = "Enn - lightweight high-fidelity music player"
 license = "MIT"
 edition = "2021"
@@ -42,6 +42,8 @@ cpal = "0.15"
 tauri-plugin-single-instance = "2"
 # «Abrir con Windows» (opcional, apagado por defecto)
 tauri-plugin-autostart = "2"
+# Actualizaciones firmadas con claves propias (Sprint 7, T5)
+tauri-plugin-updater = "2"
 # Controles multimedia del sistema: SMTC en Windows, MPRIS en Linux.
 souvlaki = "0.8"
 # Para obtener el HWND de la ventana (requisito de SMTC en Windows).
@@ -65,4 +67,6 @@ sha2 = "0.10"
 # venía detrás (souvlaki, lofty, rayon, ureq…) quedaba solo para Windows, así
 # que en Linux y macOS no compilaba (Sprint 1, T4).
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Threading", "Win32_System_Power"] }
+# issue #1: bajar la memoria de WebView2 con la ventana escondida en la bandeja
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Threading", "Win32_System_Power", "Networking_Connectivity", "Foundation", "Foundation_Collections"] }

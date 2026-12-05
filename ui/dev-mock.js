@@ -46,6 +46,8 @@
   // eventos simulados (download://task, enn://preview…)
   const listeners = {};
   const emit = (name, payload) => (listeners[name] || []).forEach((cb) => cb({ payload }));
+  // para probar eventos a mano desde la consola (p. ej. video://dl)
+  window.__ennMockEmit = emit;
   const SONGS = [
     ["aaaaaaaaaa1", "Get Lucky", "Daft Punk", "Random Access Memories", "6:09"],
     ["aaaaaaaaaa2", "Instant Crush", "Daft Punk", "Random Access Memories", "5:37"],
@@ -78,7 +80,11 @@
     }, 1400);
   }
 
+  // cuántas veces llegó cada orden (para las pruebas a mano desde la consola)
+  const calls = {};
+  window.__ennMockCalls = calls;
   const invoke = async (cmd, args) => {
+    calls[cmd] = (calls[cmd] || 0) + 1;
     switch (cmd) {
       case "music_search": return { source: "ytmusic", offline: false, items: SONGS };
       case "preview_prefetch": return null;
@@ -110,8 +116,14 @@
           plays: 1,
           items: library.filter((t) => t.path !== args.path).slice(0, 3).map((t, i) => ({ path: t.path, reason: ["Sigue el hilo: Reguetón", "Vecina en la radio de YouTube Music", "Sueles ponerla después"][i] })),
         };
+      case "library_genres": return Object.fromEntries(library.map((t) => [t.path, t.genre || ""]));
+      case "diagnostics": return ["Diagnóstico de Enn", "Versión: 0.2.0-beta.1 (simulada)", ...(args.ui || []).map(([k, v]) => k + ": " + v), "Avisos recientes: ninguno"].join(String.fromCharCode(10));
+      // ?primera / ?de01 en la dirección simulan el primer arranque o venir de la 0.1
+      case "start_info": return { first_run: /primera/.test(location.search), upgraded_from: /de01/.test(location.search) ? 1 : null, backup: /de01/.test(location.search) ? "C:/Enn/Respaldo 0.1" : null };
+      case "update_status": return { current: "0.2.0-beta.1", ready: /nueva/.test(location.search) ? "0.2.0-beta.2" : null, notes: null, checking: false, last_check: Math.floor(Date.now() / 1000) - 600, error: null };
+      case "update_check": return /nueva/.test(location.search) ? "0.2.0-beta.2" : null;
       case "tools_status": return { version: "2026.10.26", last_check: Math.floor(Date.now() / 1000), updating: false };
-      case "lib_list": return library;
+      case "lib_list": return /primera/.test(location.search) ? [] : library;
       case "lib_folders": return ["C:/Music"];
       case "cache_stats": return { tracks: library.length, cache_bytes: 46 * 1024 * 1024, cache_files: 210 };
       case "get_state": {

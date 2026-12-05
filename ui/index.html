@@ -93,7 +93,7 @@
 
       <!-- Sprint 5: personalización, solo en Simple. El logo de Enn en un cuadrado
            de esquinas redondeadas; el panel lo crea ui/personalize.js -->
-      <button id="btn-personalize" class="pz-btn" type="button" title="Personalizar" aria-label="Personalizar el aspecto"><span class="brand-logo" aria-hidden="true"><i class="bl-ink"></i><i class="bl-light"></i></span></button>
+      <button id="btn-personalize" class="pz-btn" type="button" title="Personalizar" aria-label="Personalizar el aspecto"><svg class="pz-ic" viewBox="0 0 24 24" aria-hidden="true"><path class="pz-ic-body" d="M12 2.8C6.6 2.8 2.6 6.7 2.6 11.8c0 5.1 4.1 9.1 9.2 9.1 1.5 0 2.4-.8 2.4-2 0-.6-.3-1.1-.6-1.5-.3-.4-.6-.8-.6-1.4 0-1.1.9-1.9 2-1.9h2.4c2.2 0 4-1.8 4-4 0-4.1-4.2-7.3-9.4-7.3z"/><circle class="pz-dot" cx="7.3" cy="11.9" r="1.75"/><circle class="pz-dot" cx="9.6" cy="7.4" r="1.75"/><circle class="pz-dot" cx="14.5" cy="6.9" r="1.75"/><circle class="pz-dot" cx="17.7" cy="10.3" r="1.6"/></svg></button>
 
       <!-- Ajustes: ventana flotante aparte (ADR #102), no una vista del escenario -->
       <button id="btn-settings" class="icon-btn tb-settings" type="button" title="Ajustes" aria-label="Abrir los ajustes" aria-haspopup="dialog"><svg class="ic" aria-hidden="true"><use href="#i-settings" /></svg></button>
@@ -281,6 +281,8 @@
           </div>
           <div class="lib-bar">
             <div id="lib-meta" class="pane-meta"></div>
+            <!-- Sprint 7, T4: análisis en segundo plano (volumen y etiquetas), con avance -->
+            <div id="lib-work" class="lib-work" role="status" hidden><span id="lib-work-text"></span><i><b id="lib-work-bar"></b></i></div>
             <!-- orden de «Todas las pistas» (ADR #125); lo rellena app.js -->
             <div id="lib-sortbox" class="lib-sort">
               <select id="lib-sort" aria-label="Ordenar las pistas por"></select>
@@ -341,6 +343,8 @@
               <div id="dl-results" class="dl-results" hidden aria-live="polite"></div>
               <!-- descargas por enlace como pastillas (sustituye a la lista vieja, ADR #122) -->
               <div id="dl-active" class="pills dl-active" hidden></div>
+              <!-- Sprint 7, T6: aviso de uso responsable -->
+              <p class="dl-legal">Descarga solo lo que tienes derecho a descargar: lo tuyo, lo que su autor permite bajar o lo que la ley te autoriza para uso personal.</p>
             </div>
           </div>
         </section>
@@ -436,7 +440,6 @@
       </div>
       <div class="seekwrap">
         <span id="t-cur" class="tm">0:00</span>
-        <canvas id="seek-wave" height="10"></canvas>
         <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Posición de reproducción" />
         <span id="t-dur" class="tm">0:00</span>
       </div>
@@ -474,6 +477,74 @@
     <datalist id="artists-datalist"></datalist>
     <datalist id="albums-datalist"></datalist>
   </div>
+  <!-- ============================================ Bienvenida y novedades (Sprint 7, T4; ui/welcome.js) -->
+  <dialog id="welcome-dlg" class="settings-dlg welcome-dlg" aria-labelledby="welcome-title">
+    <div class="wl-step" data-step="1">
+      <div class="wl-hero">
+        <h2 id="welcome-title">Te damos la bienvenida a Enn</h2>
+        <p>Tu música, en tu equipo. Sin cuentas, sin suscripciones y sin telemetría.</p>
+      </div>
+      <div class="wl-choices">
+        <button id="wl-folder" class="wl-choice" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#i-folder-plus" /></svg>
+          <span><strong>Elegir mi carpeta de música</strong><small>Enn lee lo que ya tienes; no mueve ni cambia tus archivos.</small></span>
+        </button>
+        <button id="wl-dl" class="wl-choice" type="button">
+          <svg class="ic" aria-hidden="true"><use href="#i-download" /></svg>
+          <span><strong>Empezar por Descargas</strong><small>Busca canciones y bájalas a tu carpeta de Música.</small></span>
+        </button>
+      </div>
+      <div class="wl-foot">
+        <span class="wl-dots" aria-hidden="true"><i class="on"></i><i></i></span>
+        <button id="wl-later" class="btn small ghost" type="button">Más tarde</button>
+      </div>
+    </div>
+    <div class="wl-step" data-step="2" hidden>
+      <div class="wl-hero">
+        <h2>Lo que usa internet</h2>
+        <p>Buscar y descargar solo pasa cuando tú lo pides. Esto otro va solo; puedes cambiarlo cuando quieras en Ajustes.</p>
+      </div>
+      <p id="wl-folder-note" class="wl-note" hidden></p>
+      <div class="wl-net">
+        <label class="sd-check"><input type="checkbox" id="wl-enrich" checked /><span><strong>Datos de las canciones</strong><small>Envía artista y título a Deezer, iTunes y YouTube Music para saber género y tempo (radio y recomendaciones).</small></span></label>
+        <label class="sd-check"><input type="checkbox" id="wl-video" checked /><span><strong>Videos de fondo</strong><small>Busca en YouTube el video de lo que suena y lo guarda (unos 12 MB por canción, hasta 2 GB).</small></span></label>
+        <label class="sd-check"><input type="checkbox" id="wl-tools" checked /><span><strong>Actualizar el descargador</strong><small>Una vez por semana pregunta a GitHub si hay una versión nueva de yt-dlp y la comprueba antes de usarla.</small></span></label>
+      </div>
+      <div class="wl-foot">
+        <button id="wl-back" class="btn small ghost" type="button">Atrás</button>
+        <span class="wl-dots" aria-hidden="true"><i></i><i class="on"></i></span>
+        <button id="wl-done" class="btn small primary" type="button">Empezar</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="whatsnew-dlg" class="settings-dlg welcome-dlg" aria-labelledby="whatsnew-title">
+    <div class="wl-hero">
+      <h2 id="whatsnew-title">Novedades de Enn 0.2</h2>
+      <p>Lo que ya tenías sigue igual: tu biblioteca, tus playlists y tus ajustes.</p>
+    </div>
+    <ul id="wn-list" class="wl-list"></ul>
+    <p id="wn-backup" class="wl-note" hidden></p>
+    <div class="wl-foot">
+      <span></span>
+      <button id="wn-ok" class="btn small primary" type="button">Entendido</button>
+    </div>
+  </dialog>
+  <!-- ============================================ Licencias (Sprint 7, T6; textos en ui/licenses/) -->
+  <dialog id="licenses-dlg" class="settings-dlg licenses-dlg" aria-labelledby="licenses-title">
+    <div class="sd-head">
+      <h2 id="licenses-title">Licencias</h2>
+      <button id="licenses-close" class="icon-btn" type="button" title="Cerrar (Esc)" aria-label="Cerrar las licencias"><svg class="ic" aria-hidden="true"><use href="#i-x" /></svg></button>
+    </div>
+    <div class="lic-tabs" role="tablist" aria-label="Qué licencias ver">
+      <button class="lic-tab" role="tab" type="button" data-file="TOOLS.txt" aria-selected="true">Herramientas y fuente</button>
+      <button class="lic-tab" role="tab" type="button" data-list="crates.json" aria-selected="false">Bibliotecas</button>
+      <button class="lic-tab" role="tab" type="button" data-file="THIRD-PARTY.txt" aria-selected="false">Textos completos</button>
+      <button class="lic-tab" role="tab" type="button" data-file="GPL-3.0.txt" aria-selected="false">GPL-3.0</button>
+      <button class="lic-tab" role="tab" type="button" data-file="OFL-1.1.txt" aria-selected="false">OFL 1.1</button>
+      <button class="lic-tab" role="tab" type="button" data-file="ENN-MIT.txt" aria-selected="false">Enn (MIT)</button>
+    </div>
+    <div id="lic-body" class="lic-body" role="tabpanel" tabindex="0"></div>
+  </dialog>
   <!-- ============================================ Ajustes (ventana aparte, ADR #102/#103) -->
   <dialog id="settings-dlg" class="settings-dlg" aria-labelledby="settings-title">
     <div class="sd-head">
@@ -558,6 +629,32 @@
         </div>
       </section>
 
+      <section class="sd-sec" aria-labelledby="sd-video">
+        <h3 id="sd-video" class="sd-title">Videos de fondo</h3>
+        <div class="sd-row">
+          <span class="sd-label">Guardados</span>
+          <span id="video-stats" class="dl-target">—</span>
+          <button id="btn-video-clear" class="btn small" type="button" title="Se vuelven a bajar cuando suene cada canción">Borrar todos</button>
+        </div>
+        <div class="sd-row">
+          <span class="sd-label">Espacio máximo</span>
+          <select id="set-video-cap" aria-label="Espacio máximo para los videos" title="Al llegar, se borran primero los que hace más que no ves">
+            <option value="1024">1 GB</option>
+            <option value="2048">2 GB</option>
+            <option value="5120">5 GB</option>
+            <option value="10240">10 GB</option>
+          </select>
+        </div>
+        <label class="sd-check" title="Datos móviles, tarifas por consumo o itinerancia: de fábrica no se bajan videos">
+          <input type="checkbox" id="set-video-metered" />
+          <span>Bajar videos también con una conexión de uso medido</span>
+        </label>
+        <div class="sd-row">
+          <span class="sd-label">Fondo y calidad</span>
+          <button class="btn small" type="button" data-open-personalize>Personalizar…</button>
+        </div>
+      </section>
+
       <section class="sd-sec" aria-labelledby="sd-dl">
         <h3 id="sd-dl" class="sd-title">Descargas</h3>
         <div class="sd-row">
@@ -599,6 +696,35 @@
           <span class="sd-label">Descargador</span>
           <span id="dl-tool-ver" class="dl-target" title="yt-dlp se actualiza solo una vez por semana (y si una descarga falla porque YouTube cambió), comprobando su suma SHA-256"></span>
           <button id="btn-dl-tool" class="btn small" type="button">Buscar actualización</button>
+        </div>
+        <label class="sd-check" title="Apagado, yt-dlp solo se actualiza con «Buscar ahora»">
+          <input type="checkbox" id="set-tools-auto" checked />
+          <span>Actualizar el descargador solo (una vez por semana, desde GitHub)</span>
+        </label>
+      </section>
+
+      <section class="sd-sec" aria-labelledby="sd-about">
+        <h3 id="sd-about" class="sd-title">Acerca de Enn</h3>
+        <div class="sd-row">
+          <span class="sd-label">Versión</span>
+          <span id="about-version" class="dl-target">—</span>
+        </div>
+        <!-- Sprint 7, T5: se busca sola a los 30 s y cada 6 h; nunca reinicia sola -->
+        <div class="sd-row">
+          <span class="sd-label">Actualizaciones</span>
+          <span id="upd-status" class="dl-target">—</span>
+          <button id="btn-upd-check" class="btn small" type="button">Buscar ahora</button>
+          <button id="btn-upd-install" class="btn small primary" type="button" hidden>Reiniciar para actualizar</button>
+        </div>
+        <div class="sd-row">
+          <span class="sd-label">¿Algo falla?</span>
+          <span class="dl-target sd-hint">Copia el diagnóstico y pégalo en tu informe. No lleva rutas ni títulos, y nada sale de Enn.</span>
+          <button id="btn-diag" class="btn small" type="button" title="Versión, sistema, audio y últimos avisos, sin nada personal">Copiar diagnóstico</button>
+        </div>
+        <div class="sd-row">
+          <span class="sd-label">Licencias</span>
+          <span class="dl-target sd-hint">Enn es software libre (MIT). Lleva yt-dlp, FFmpeg (GPLv3), la fuente IBM Plex Sans y bibliotecas de Rust.</span>
+          <button id="btn-licenses" class="btn small" type="button">Ver licencias</button>
         </div>
       </section>
     </div>

@@ -30,7 +30,7 @@
   /* cromo plateado / titanio mate */
   --text: #e8eaee;
   --text-dim: #99a0aa;
-  --text-faint: #6b7079;
+  --text-faint: #80858e; /* auditoría n.º 4: ≈ 5:1 (antes #6b7079, 3,6–4:1) */
   --silver: #bcc6d4;
   --silver-dim: #8a96a8;
 
@@ -484,6 +484,8 @@ body.is-playing .track-list li.current .art.on {
   cursor: pointer;
   font-size: 12px;
   padding: 2px 6px;
+  min-width: 24px; /* auditoría n.º 6: objetivo de 24×24 */
+  min-height: 24px;
   border-radius: 6px;
   flex: none;
   opacity: 0;
@@ -953,7 +955,7 @@ body.drop-zone {
   bottom: -2px;
   right: -3px;
   font-style: normal;
-  font-size: 7.5px;
+  font-size: 9.5px; /* auditoría n.º 5: antes 7,5 px */
   font-weight: 700;
   letter-spacing: 0.3px;
   background: var(--bg-soft);
@@ -1139,36 +1141,86 @@ input[type="range"]:active::-webkit-slider-thumb {
   width: 100%;
 }
 
+/* Avisos (2026-11-26): pastilla de cristal oscuro como los paneles, con un
+   punto de color según el tipo (acento, error en rojo, hecho en verde). En
+   Studio sale encima de la barra de reproducción; en Simple, arriba en el
+   centro (abajo está la cola). Hasta dos líneas, sin cortar el texto. */
 #toast {
   position: fixed;
-  bottom: 78px;
   left: 50%;
-  /* el aviso entra y sale por abajo (transición, no keyframes: puede repetirse) */
+  bottom: calc(var(--ctrl-h, 64px) + 14px);
+  z-index: 99;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 48px));
+  padding: 9px 16px 9px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(22, 24, 29, 0.94);
+  backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.35;
+  pointer-events: none;
+  /* el aviso entra y sale por su lado (transición, no keyframes: puede repetirse) */
   opacity: 0;
   visibility: hidden;
-  transform: translateX(-50%) translateY(8px);
-  pointer-events: none;
+  transform: translateX(-50%) translateY(10px);
   transition:
     opacity 200ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
     transform 200ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
     visibility 0s linear 200ms;
-  background: var(--text);
-  color: var(--bg);
-  padding: 9px 16px;
-  border-radius: 10px;
-  font-size: 13px;
-  z-index: 99;
-  max-width: 70vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-#toast.show {
+#toast::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #cfd4db);
+  box-shadow: 0 0 10px var(--accent, #cfd4db);
+}
+
+#toast[data-kind="error"]::before {
+  background: var(--danger, #e2695c);
+  box-shadow: 0 0 10px var(--danger, #e2695c);
+}
+
+#toast[data-kind="ok"]::before {
+  background: #5fd38a;
+  box-shadow: 0 0 10px #5fd38a;
+}
+
+#toast .toast-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+body[data-mode="simple"] #toast,
+body.mini #toast {
+  top: calc(var(--tb-h, 44px) + 12px);
+  bottom: auto;
+  transform: translateX(-50%) translateY(-10px);
+}
+
+body.mini #toast {
+  top: auto;
+  bottom: calc(var(--ctrl-h, 64px) + 8px);
+  transform: translateX(-50%) translateY(10px);
+}
+
+#toast.show,
+body[data-mode="simple"] #toast.show,
+body.mini #toast.show {
   opacity: 1;
   visibility: visible;
   transform: translateX(-50%) translateY(0);
-  /* Sprint 4: la entrada con el muelle del carácter; la salida (arriba) en 200 ms */
+  /* Sprint 4: la entrada con el muelle del carácter; la salida en 200 ms */
   transition:
     opacity 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
     transform var(--spring-bouncy-ms) var(--spring-bouncy),
@@ -1530,19 +1582,6 @@ body.mini #mini-title {
   border-radius: 6px;
 }
 
-/* ---------------------------------------------------------------- waveform (B7) */
-.seekwrap {
-  position: relative;
-}
-
-#seek-wave {
-  position: absolute;
-  inset: 6px 0;
-  width: calc(100% - 0px);
-  height: calc(100% - 12px);
-  pointer-events: none;
-  opacity: 0.55;
-}
 
 /* ---------------------------------------------------------------- EQ paramétrico (C5) */
 .eq-param {
@@ -2238,6 +2277,17 @@ body[data-mode="simple"] .studio-only {
   .nav-sec { margin: 10px 0 4px; }
 }
 
+/* 2026-11-26: Studio necesita más ancho (ecualizador, telemetría, biblioteca
+   y columna derecha); hasta 1280 px la barra lateral se queda en iconos */
+@media (max-width: 1280px) {
+  body[data-mode="studio"] { --sw: 60px; }
+  body[data-mode="studio"] .tb-word,
+  body[data-mode="studio"] .nav-item span,
+  body[data-mode="studio"] .nav-sec,
+  body[data-mode="studio"] .nav-item .live-dot { display: none; }
+  body[data-mode="studio"] .nav-item { justify-content: center; padding: 0; }
+}
+
 /* ---------------------------------------------------------------- modo mini */
 /* sin barra de Windows, en mini la barra inferior hace de asa para mover
    la ventana; la de título y todo lo demás se esconde */
@@ -2521,8 +2571,8 @@ body[data-mode="studio"] .simple-only {
    en `--libw`. Se dimensiona la vista entera —telemetría + panel— porque el
    panel de cristal lleva el relleno del contenedor. */
 body[data-view="library"] #stage-views > #view-library {
-  flex: 0 1 var(--libw, 320px);
-  width: var(--libw, 320px);
+  flex: 0 1 var(--libw, 400px);
+  width: var(--libw, 400px);
   min-width: 0;
 }
 
@@ -2626,6 +2676,12 @@ body[data-mode="studio"] #now-playing .np-art-wrap {
 
 #library-pane.collapsed #lib-body {
   display: none;
+}
+
+/* 2026-11-26: plegado, el panel ocupa solo su cabecera (antes quedaba una
+   caja vacía a toda altura) */
+#view-library #library-pane.collapsed {
+  flex: 0 0 auto;
 }
 
 /* la flecha del control de plegado gira según el estado */
@@ -3215,10 +3271,10 @@ body[data-mode="simple"][data-idle="1"] #queue-panel {
 :root[data-still] body[data-mode="simple"][data-idle="1"] #queue-panel {
   transform: none;
 }
-:root[data-still] #toast {
-  transform: translateX(-50%);
-}
-:root[data-still] #toast.show {
+:root[data-still] #toast,
+:root[data-still] body[data-mode="simple"] #toast,
+:root[data-still] #toast.show,
+:root[data-still] body[data-mode="simple"] #toast.show {
   transform: translateX(-50%);
 }
 
@@ -3552,6 +3608,37 @@ body[data-mode="simple"][data-view="downloads"] #stage-views > #view-downloads {
   width: min(420px, 34%);
 }
 
+/* 2026-11-26: con el panel abierto, la cola de «Siguientes» (560 px) llegaba
+   por debajo de él y su «×» quedaba bajo el asa de redimensionar. Se
+   estrecha lo justo para acabar 12 px antes del panel (sigue centrada). */
+body[data-mode="simple"][data-view="library"] .np-slot-queue,
+body[data-mode="simple"][data-view="downloads"] .np-slot-queue {
+  max-width: min(560px, calc(100% - 2 * (min(420px, 34%) + 12px)));
+}
+
+/* 2026-11-26: en ventanas estrechas (≤ 1300 px) la tarjeta centrada y el
+   panel no caben a la vez: el panel tapaba el final de la barra de progreso.
+   Ahí la tarjeta se centra en el hueco que deja el panel (y vuelve al centro
+   al cerrarlo); en ventanas anchas no se mueve (ADR #105). */
+body[data-mode="simple"] #stage-views > #now-playing {
+  transition:
+    padding-right 260ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    padding-left 260ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+@media (max-width: 1300px) {
+  body[data-mode="simple"][data-view="library"] #stage-views > #now-playing,
+  body[data-mode="simple"][data-view="downloads"] #stage-views > #now-playing {
+    padding-right: calc(min(420px, 34%) + 8px);
+    padding-left: var(--sw, 0px); /* y sin meterse bajo el menú lateral */
+  }
+
+  body[data-mode="simple"][data-view="library"] .np-slot-queue,
+  body[data-mode="simple"][data-view="downloads"] .np-slot-queue {
+    max-width: 560px;
+  }
+}
+
 /* ---------------------------------------------------------------- flecha para guardar el panel (ADR #105) */
 #view-library,
 #view-downloads {
@@ -3565,7 +3652,7 @@ body[data-mode="simple"][data-view="downloads"] #stage-views > #view-downloads {
   z-index: 5;
   display: grid;
   place-items: center;
-  width: 20px;
+  width: 24px; /* auditoría n.º 6: antes 20 px */
   height: 48px;
   padding: 0;
   border: 1px solid var(--border);
@@ -4090,6 +4177,13 @@ body[data-mode="simple"][data-view="downloads"] #stage-views > #view-downloads {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
+}
+
+/* Ajustes → Acerca de: la explicación ocupa dos líneas, en gris */
+.sd-row .dl-target.sd-hint {
+  white-space: normal;
+  line-height: 1.4;
+  color: var(--text-dim);
 }
 
 .sd-row .rg-status {
@@ -5313,10 +5407,17 @@ body[data-mode="simple"] #sidebar {
 /* ---------------------------------------------------------------- «Todas las pistas»: filas completas (ADR #125) */
 .lib-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 0 10px;
   padding-right: 8px;
+}
+
+/* el avance del análisis va en su propia línea, debajo (Sprint 7, T4) */
+.lib-bar .lib-work {
+  order: 9;
+  flex: 1 0 100%;
 }
 
 .lib-sort {
@@ -5502,6 +5603,28 @@ body[data-mode="simple"] #sidebar {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* 2026-11-26: Géneros, Por año, Álbumes y Actividad usan la misma pastilla,
+   con la imagen cuadrada (como las carátulas) o con un icono */
+.artist-av.square {
+  border-radius: 10px;
+}
+
+.artist-av.icon {
+  display: grid;
+  place-items: center;
+  color: var(--accent, var(--text));
+}
+
+.artist-av.icon .ic {
+  width: 20px;
+  height: 20px;
+}
+
+.artist-av.big.icon .ic {
+  width: 30px;
+  height: 30px;
 }
 
 .artist-av.big {
@@ -6645,10 +6768,8 @@ body[data-idle="1"] .np-side-pill {
 }
 
 #stage-eq .spec-sens {
-  position: absolute;
-  right: 12px;
-  bottom: 8px;
-  z-index: 3;
+  margin-left: auto;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -7013,9 +7134,41 @@ body[data-idle="1"] .np-side-pill {
   cursor: pointer;
   transition: transform var(--t-release) var(--ease-spring), filter 160ms ease;
 }
-.pz-btn .brand-logo {
-  width: 22px;
-  height: 22px;
+/* 2026-11-25: una paleta en vez del logo (petición del propietario). La
+   paleta es de la tinta oscura de la app sobre la plata; sus cuatro gotas
+   siguen al color de la canción (en pausa, platas). Al pasar el ratón las
+   gotas crecen una tras otra con el muelle. */
+.pz-btn .pz-ic {
+  width: 21px;
+  height: 21px;
+  overflow: visible;
+}
+
+.pz-ic-body {
+  fill: #16171b;
+}
+
+.pz-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform var(--t-release) var(--ease-spring),
+    fill 700ms ease;
+}
+
+.pz-dot:nth-of-type(1) { fill: var(--accent); }
+.pz-dot:nth-of-type(2) { fill: var(--accent-2); transition-delay: 30ms; }
+.pz-dot:nth-of-type(3) { fill: #f1f2f5; transition-delay: 60ms; }
+.pz-dot:nth-of-type(4) { fill: color-mix(in srgb, var(--accent) 55%, #ffffff); transition-delay: 90ms; }
+
+@media (hover: hover) and (pointer: fine) {
+  .pz-btn:hover .pz-dot {
+    transform: scale(calc(1 + 0.2 * var(--mk)));
+  }
+}
+
+.pz-btn[aria-expanded="true"] .pz-dot {
+  transform: scale(calc(1 + 0.2 * var(--mk)));
 }
 .pz-btn:hover {
   filter: brightness(1.06);
@@ -7280,8 +7433,8 @@ body.mini .pz-btn {
 }
 
 /* ---------------------------------------------------------------- Sprint 5, T5: destello de bordes
-   Cuatro franjas fijas con su degradado ya pintado: plata mezclada con el
-   color de la canción (en pausa la paleta es plata: plata pura). edgeflash.js
+   Cuatro franjas fijas con su degradado ya pintado, del color de la canción
+   (en pausa la paleta es plata: plata pura). edgeflash.js
    solo cambia su opacidad, así que la tarjeta gráfica lo compone sin repintar
    nada. No recibe clics y no existe fuera de Simple ni en mini. */
 #edgeflash {
@@ -7291,7 +7444,8 @@ body.mini .pz-btn {
   overflow: hidden;
   pointer-events: none;
   contain: strict;
-  --ef: color-mix(in srgb, var(--silver) 62%, var(--accent));
+  /* 2026-11-24: del color de la canción (en pausa la paleta es plata) */
+  --ef: var(--accent);
 }
 #edgeflash i {
   position: absolute;
@@ -7329,4 +7483,645 @@ body.mini .pz-btn {
 body:not([data-mode="simple"]) #edgeflash,
 body.mini #edgeflash {
   display: none;
+}
+
+/* ---------------------------------------------------------------- estilo A: botones y barras (2026-11-24)
+   Elegido por el propietario entre tres («Minimal»), con los bordes de los
+   botones del color de la canción (en pausa la paleta es plata).
+   Barras: finas (4 px) con lo ya sonado en claro; al pasar el ratón, al
+   arrastrar o con el foco crecen a 6 px, lo sonado toma el color de la
+   canción y aparece la bola. */
+#seek,
+.vol-track input {
+  --bar-h: 4px;
+  --bar-fill: var(--text);
+  --bar-ball: 0;
+}
+
+#seek {
+  --bar-p: var(--sp, 0%);
+}
+
+.vol-track input {
+  --bar-p: var(--vp, 53.33%);
+}
+
+#seek::-webkit-slider-runnable-track,
+.vol-track input::-webkit-slider-runnable-track {
+  height: var(--bar-h);
+  border-radius: 99px;
+  background: linear-gradient(to right, var(--bar-fill) var(--bar-p), var(--track) var(--bar-p));
+  transition: height 120ms var(--ease-out);
+}
+
+#seek::-webkit-slider-thumb,
+.vol-track input::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: calc((var(--bar-h) - 12px) / 2);
+  background: #fff;
+  transform: scale(var(--bar-ball));
+  transition: transform var(--t-release) var(--ease-spring);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .seekwrap:hover #seek,
+  .vol:hover .vol-track input {
+    --bar-h: 6px;
+    --bar-fill: var(--accent);
+    --bar-ball: 1;
+  }
+}
+
+#seek:active,
+#seek:focus-visible,
+.vol-track input:active,
+.vol-track input:focus-visible {
+  --bar-h: 6px;
+  --bar-fill: var(--accent);
+  --bar-ball: 1;
+}
+
+#seek:active::-webkit-slider-thumb,
+.vol-track input:active::-webkit-slider-thumb {
+  transform: scale(1.3, 1.1);
+  transition: transform 90ms var(--ease-out);
+}
+
+/* la zona de amplificación (más del 100 %) sigue en ámbar en el número */
+.vol.boost .vol-track input {
+  --bar-fill: var(--accent);
+}
+
+/* Botones: anillo del color de la canción. ▶ claro y redondo con el icono
+   oscuro; los demás, transparentes. */
+#transport .ctl {
+  box-shadow: inset 0 0 0 1.5px var(--accent-line);
+  transition:
+    transform var(--t-release) var(--ease-spring),
+    background-color var(--t-color) ease,
+    color var(--t-color) ease,
+    box-shadow var(--t-color) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #transport .ctl:hover {
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+}
+
+#transport .ctl.active {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+#transport #btn-play,
+#np-slot-transport #btn-play {
+  background: #f2f3f5;
+  color: #121316;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #transport #btn-play:hover {
+    filter: none;
+    background: #fff;
+  }
+}
+
+/* ---------------------------------------------------------------- barra de descarga del video (2026-11-25)
+   Petición del propietario: abajo a la izquierda, junto al menú lateral sin
+   taparlo; solo mientras se descarga el video de la canción; entra con
+   rebote, al terminar enseña un ✓ un momento y se va (ui/videobar.js).
+   Fondo casi opaco y sin desenfoque: encima del video, desenfocar lo de
+   detrás en cada fotograma cuesta GPU (Sprint 6, T1). */
+#videobar {
+  position: fixed;
+  left: calc(var(--sw) + 14px);
+  bottom: 14px;
+  z-index: 40;
+  /* el ancho lo ajusta videobar.js al hueco libre (sin tapar «Siguientes») */
+  width: var(--vb-w, 232px);
+  max-width: calc(100vw - var(--sw) - 28px);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 9px;
+  row-gap: 8px;
+  padding: 9px 12px 10px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(16, 16, 20, 0.92);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.2;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(calc(10px * var(--mk))) scale(calc(1 - 0.04 * var(--mk)));
+  transform-origin: 18% 100%;
+  /* salida: más rápida que la entrada y acelerando */
+  transition:
+    opacity 180ms ease-in,
+    transform 200ms cubic-bezier(0.55, 0, 0.75, 0),
+    visibility 0s linear 200ms;
+}
+
+#videobar.show {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition: opacity 160ms var(--ease-out), visibility 0s;
+  /* `backwards`: al acabar manda la regla normal (y el reposo puede esconderla) */
+  animation: vb-in 560ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+}
+
+/* entrada con rebote: sube, se pasa un poco y se asienta */
+@keyframes vb-in {
+  0% { opacity: 0; transform: translateY(calc(18px * var(--mk))) scale(calc(1 - 0.08 * var(--mk))); }
+  55% { opacity: 1; transform: translateY(calc(-4px * var(--mk))) scale(calc(1 + 0.02 * var(--mk))); }
+  78% { transform: translateY(calc(1.5px * var(--mk))) scale(calc(1 - 0.006 * var(--mk))); }
+  100% { opacity: 1; transform: none; }
+}
+
+#videobar .vb-ic {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+#videobar .vb-ic svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#videobar.done .vb-ic svg {
+  animation: vb-pop 420ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+}
+
+@keyframes vb-pop {
+  from { opacity: 0; transform: scale(calc(1 - 0.5 * var(--mk))); }
+  to { opacity: 1; transform: none; }
+}
+
+#videobar .vb-text {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* mientras descarga basta el icono: todo el sitio para el título */
+#videobar .vb-label {
+  display: none;
+}
+
+#videobar .vb-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+#videobar.done .vb-title {
+  display: none;
+}
+
+#videobar.done .vb-label {
+  display: inline;
+  color: var(--text);
+  font-weight: 600;
+}
+
+#videobar .vb-pct {
+  color: var(--text-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+#videobar.done .vb-pct {
+  visibility: hidden;
+}
+
+#videobar .vb-track {
+  grid-column: 1 / -1;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+#videobar .vb-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 280ms var(--ease-out);
+}
+
+#videobar .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* en Studio, por encima de la barra inferior */
+body[data-mode="studio"] #videobar {
+  bottom: calc(var(--ctrl-h) + 12px);
+}
+
+/* en reposo (Simple) se va con el resto del cromo; en mini no existe */
+body[data-mode="simple"][data-idle="1"] #videobar.show {
+  opacity: 0;
+  transform: translateX(calc(-14px * var(--mk)));
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+
+body.mini #videobar {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- video de fondo (Sprint 6, T5)
+   Detrás de toda la app, como el visualizador (al que sustituye mientras hay
+   video). Nítido en Simple en reposo; borroso y más oscuro en uso y en
+   Studio (lienzo de 160×90 ampliado, ui/bgvideo.js); apagado en mini y con
+   la ventana oculta. Entra con fundido de 800 ms y sale en 600 ms. */
+.bgv-cover,
+.bgv-video,
+.bgv-blur,
+.bgv-veil {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 600ms ease, filter 600ms ease;
+}
+
+.bgv-video {
+  object-fit: cover;
+}
+
+/* velo: los bordes se oscurecen para que la interfaz se lea encima */
+.bgv-veil {
+  background:
+    radial-gradient(ellipse 75% 70% at 50% 45%, rgba(9, 9, 11, 0.3) 0%, rgba(9, 9, 11, 0.6) 75%, rgba(9, 9, 11, 0.85) 100%);
+}
+
+/* la intensidad del fondo (Personalizar) es la opacidad de estas capas */
+body[data-bgv="sharp"] .bgv-video.front,
+body[data-bgv="blur"] .bgv-blur,
+body[data-bgv="cover"] .bgv-cover,
+body[data-bgv="sharp"] .bgv-veil,
+body[data-bgv="blur"] .bgv-veil,
+body[data-bgv="cover"] .bgv-veil {
+  opacity: var(--bg-k, 1);
+  transition-duration: 800ms;
+}
+
+/* portada viva: la carátula difuminada (lienzo de 96×96, ui/bgvideo.js),
+   cuadrada y más grande que la ventana, con un acercamiento y un
+   desplazamiento muy lentos. El movimiento lo da bgvideo.js a 15 pasos por
+   segundo: con una animación CSS se recomponía a la frecuencia de la
+   pantalla y costaba más GPU que el propio video (Sprint 6, T7). */
+.bgv-cover {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: max(100vw, 100vh);
+  height: max(100vw, 100vh);
+  transform: translate(-50%, -50%) scale(1.12);
+}
+
+
+
+/* con la música en pausa, el video se para y pierde algo de color */
+body[data-bgv-paused="1"] .bgv-video,
+body[data-bgv-paused="1"] .bgv-blur {
+  filter: saturate(0.55) brightness(0.85);
+}
+
+body.mini .bgv-cover,
+body.mini .bgv-video,
+body.mini .bgv-blur,
+body.mini .bgv-veil {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- bienvenida y novedades (Sprint 7, T4) */
+.welcome-dlg {
+  width: min(520px, calc(100vw - 48px));
+}
+
+.welcome-dlg[open] {
+  padding: 26px 26px 20px;
+  gap: 18px;
+}
+
+.wl-step {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wl-step[hidden] {
+  display: none;
+}
+
+.wl-hero h2 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.wl-hero p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.wl-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wl-choice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.wl-choice .ic {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: var(--accent, var(--text));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wl-choice:hover {
+    background: rgba(255, 255, 255, 0.07);
+    border-color: var(--border-hi);
+  }
+}
+
+.wl-choice:active {
+  transform: scale(0.985);
+}
+
+.wl-choice span,
+.wl-net .sd-check span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wl-choice strong,
+.wl-net strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wl-choice small,
+.wl-net small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.wl-net {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wl-net .sd-check {
+  align-items: flex-start;
+}
+
+.wl-net .sd-check input {
+  margin-top: 2px;
+  flex: none;
+}
+
+.wl-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.wl-note[hidden] {
+  display: none;
+}
+
+.wl-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wl-dots {
+  display: flex;
+  gap: 6px;
+}
+
+.wl-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.wl-dots i.on {
+  background: var(--text);
+}
+
+.wl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wl-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border-hi);
+}
+
+.wl-list strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wl-list span {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+/* avance del análisis en segundo plano, bajo la cuenta de canciones */
+.lib-work {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 6px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.lib-work[hidden] {
+  display: none;
+}
+
+.lib-work i {
+  flex: 0 0 64px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.lib-work b {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent, var(--text));
+  transition: width 300ms var(--ease-out);
+}
+
+/* actualización lista: punto en el botón de Ajustes (Sprint 7, T5) */
+#btn-settings.has-update {
+  position: relative;
+}
+
+#btn-settings.has-update::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent, #e5e7eb);
+  box-shadow: 0 0 0 2px var(--bg, #09090b);
+}
+
+#btn-upd-install[hidden] {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- licencias y uso responsable (Sprint 7, T6) */
+.dl-legal {
+  margin: auto 0 0;
+  padding: 12px 2px 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-faint);
+}
+
+.licenses-dlg {
+  width: min(760px, calc(100vw - 48px));
+  height: min(640px, calc(100vh - 64px));
+}
+
+.lic-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lic-tab {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lic-tab[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--border-hi);
+  color: var(--text);
+}
+
+.lic-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 20px 20px;
+}
+
+.lic-body pre {
+  margin: 0;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-dim);
+}
+
+.lic-list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.lic-list td {
+  padding: 4px 8px 4px 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+  vertical-align: top;
+}
+
+.lic-list td:first-child {
+  color: var(--text);
 }

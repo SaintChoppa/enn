@@ -23,6 +23,26 @@ const PREFETCH_TOP = 3;
 const HOVER_PREFETCH_MS = 150;
 /// Aviso discreto si la vista previa tarda (a los 12 s el motor se rinde).
 const PV_SLOW_MS = 6000;
+/// Sin conexión, cada cuánto se vuelve a probar en silencio (prueba sin
+/// conexión, 2026-11-26: con el Wi-Fi conectado pero sin internet, el aviso
+/// «online» del navegador no llega nunca).
+const OFFLINE_RETRY_MS = 20000;
+
+/// Texto del aviso cuando falla la vista previa (sin el detalle técnico de
+/// ffmpeg o yt-dlp, que va al registro).
+export function previewErrorText(e) {
+  const t = String(e || "");
+  if (isOfflineError(t)) return "Sin vista previa sin conexión";
+  if (/\b403\b|forbidden/i.test(t)) return "Sin vista previa: YouTube no deja abrir esta canción ahora";
+  if (/directo/i.test(t)) return "Sin vista previa: es un directo";
+  if (/privad|edad|regi[oó]n|no disponible|unavailable/i.test(t)) return "Sin vista previa: el vídeo no está disponible";
+  return "Sin vista previa";
+}
+
+/// ¿El error del motor es por falta de red?
+export function isOfflineError(e) {
+  return /conexi[oó]n|offline|no respondi[oó] a tiempo/i.test(String(e || ""));
+}
 
 /// ¿Parece un enlace? (entonces no se busca: se descarga)
 export function looksLikeUrl(s) {
@@ -53,6 +73,8 @@ export function initSearch({ invoke, toast, startUrlDownload, inLibrary, playPat
   let seq = 0; // descarta respuestas viejas si se escribe más rápido que la red
   let lastQuery = "";
   let lastItems = [];
+  let lastAlbum = null; // el álbum que se intentó abrir (para reintentarlo)
+  const offline = () => message("offline", "Sin conexión a internet", "Conéctate para buscar y descargar.");
   /// id de tarea → pastilla que la muestra
   const taskPills = new Map();
   /// ids de tareas que ya tuvieron pastilla de resultados (no se duplican abajo)
@@ -182,7 +204,7 @@ export function initSearch({ invoke, toast, startUrlDownload, inLibrary, playPat
 
   async function preview(s, p) {
     if (pv.id === s.id) return stopPreview(); // pulsar la misma la detiene
-    if (!navigator.onLine) return toast("Sin vista previa sin conexión");
+    if (!navigator.onLine) return toast("Sin vista previa sin conexión", "error");
     clearPv();
     const my = ++pvSeq;
     pv = { id: s.id, pill: p, state: "loading" };
@@ -198,7 +220,7 @@ export function initSearch({ invoke, toast, startUrlDownload, inLibrary, playPat
     } catch (e) {
       if (my !== pvSeq || /cancelada/.test(String(e))) return;
       clearPv();
-      toast(`Sin vista previa: ${e}`);
+      toast(previewErrorText(e), "error");
     } finally {
       clearTimeout(slow);
     }
@@ -324,19 +346,23 @@ export function initSearch({ invoke, toast, startUrlDownload, inLibrary, playPat
   }
 
   // ---------------------------------------------------------------- álbum
-  async function openAlbum(a) {
+  /// `quiet`: reintento sin conexión (sin esqueleto; si sigue sin red, nada cambia).
+  async function openAlbum(a, quiet = false) {
     // revisión 2026-11-12: sin esto, si se escribía otra búsqueda mientras
     // cargaba el álbum, el álbum llegaba tarde y tapaba los resultados nuevos
     const my = ++seq;
+    lastAlbum = a;
     stopPreview();
-    skeleton();
+    if (!quiet) skeleton();
     let d;
     try {
       d = await invoke("music_album", { browseId: a.browse_id });
     } catch (e) {
       if (my !== seq) return;
-      if (!navigator.onLine) return message("offline", "Sin conexión a internet", "Conéctate para buscar y descargar.");
-      toast(`No se pudo abrir el álbum: ${e}`);
+      // sin red: aviso con reintento solo, no un toast y vuelta atrás
+      if (!navigator.onLine || isOfflineError(e)) return quiet ? undefined : offline();
+      if (quiet) return;
+      toast(`No se pudo abrir el álbum: ${e}`, "error");
       return renderResults(lastItems);
     }
     if (my !== seq) return;
@@ -591,20 +617,22 @@ export function initSearch({ invoke, toast, startUrlDownload, inLibrary, playPat
   api.onTasks = (tasks) => { for (const t of tasks) api.onTask(t); };
 
   // ---------------------------------------------------------------- buscar
-  async function search(q) {
+  /// `quiet`: reintento sin conexión (sin esqueleto; si sigue sin red, nada cambia).
+  async function search(q, quiet = false) {
     const my = ++seq;
     lastQuery = q;
-    if (!navigator.onLine) return message("offline", "Sin conexión a internet", "Conéctate para buscar y descargar.");
-    skeleton();
+    lastAlbum = null;
+    if (!navigator.onLine) return quiet ? undefined : offline();
+    if (!quiet) skeleton();
     let r;
     try {
       r = await invoke("music_search", { query: q });
     } catch (e) {
-      if (my !== seq) return;
+      if (my !== seq || quiet) return;
       return message("empty", "No se pudo buscar", String(e));
     }
     if (my !== seq) return; // llegó tarde: ya se escribió otra cosa
-    if (r.offline) return message("offline", "Sin conexión a internet", "Conéctate para buscar y descargar.");
+    if (r.offline) return quiet ? undefined : offline();
     if (!r.items.length) return message("empty", "Sin resultados", `No encontramos nada para «${q}».`);
     lastItems = r.items;
     renderResults(r.items);
@@ -640,9 +668,19 @@ export function initSearch({ invoke, toast, startUrlDownload, inLibrary, playPat
     if (e.key === "Escape" && input.value) { e.stopPropagation(); input.value = ""; schedule(); }
   });
   btn.addEventListener("click", go);
-  // al volver la red se repite la búsqueda que se quedó sin conexión
-  window.addEventListener("online", () => { if (lastQuery && box.dataset.state === "offline") search(lastQuery); });
-  window.addEventListener("offline", () => { if (box.dataset.state === "loading") message("offline", "Sin conexión a internet", "Conéctate para buscar y descargar."); });
+  // al volver la red se repite lo que se quedó sin conexión (búsqueda o álbum)
+  function retryOffline(quiet) {
+    if (box.dataset.state !== "offline") return;
+    if (lastAlbum) openAlbum(lastAlbum, quiet);
+    else if (lastQuery) search(lastQuery, quiet);
+  }
+  window.addEventListener("online", () => retryOffline(false));
+  window.addEventListener("offline", () => { if (box.dataset.state === "loading") offline(); });
+  // y en silencio cada poco, con el panel a la vista: con el Wi-Fi conectado
+  // pero sin internet, el navegador nunca avisa de que la red volvió
+  setInterval(() => {
+    if (navigator.onLine && !document.hidden && box.offsetParent !== null) retryOffline(true);
+  }, OFFLINE_RETRY_MS);
 
   setMode();
   show("idle");

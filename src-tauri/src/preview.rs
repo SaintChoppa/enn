@@ -254,14 +254,18 @@ impl Previewer {
             }
         }
         let res = self.run_ytdlp(id, gen, deadline);
+        // issue #5: el resultado se guarda ANTES de quitarla de «en curso»;
+        // al revés, quien esperaba podía despertar entre medias, no encontrar
+        // ni lo uno ni lo otro y lanzar yt-dlp otra vez para la misma canción
+        if let Ok(r) = &res {
+            self.resolved
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), (Instant::now(), r.clone()));
+        }
         self.inflight.lock().unwrap().remove(id);
         self.inflight_cv.notify_all();
-        let r = res?;
-        self.resolved
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), (Instant::now(), r.clone()));
-        Ok(r)
+        res
     }
 
     fn run_ytdlp(&self, id: &str, gen: Option<u64>, deadline: Instant) -> Result<Resolved, String> {

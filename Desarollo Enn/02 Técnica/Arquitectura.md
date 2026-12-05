@@ -1,7 +1,7 @@
 ---
 resumen: Flujo de audio, módulos Rust, shell de la UI, IPC, rutas de datos y entorno de desarrollo.
 estado: vivo
-actualizado: 2026-11-09
+actualizado: 2026-12-02
 tags: [enn, arquitectura]
 ---
 
@@ -38,6 +38,7 @@ Archivo de audio
 | `lib.rs` | Estado de la app (`EnnState`), ~40 comandos `#[tauri::command]`, settings, bandeja, hotkeys globales, glue de descargador/playlists/tags; **logging estructurado con niveles** (`ENN_LOG=debug\|warn\|error`), `dbg_log` expone la misma ruta desde la UI |
 | `decode.rs` | Contenedores y códecs vía Symphonia; normalización a estéreo f32; medición de duración (VBR); escaneo de directorios; `read_tags` extrae género/año vía `StandardTagKey` (WAV no expone tags, ver [[Decisiones de desarrollo]]) |
 | `dsp.rs` | Biquads RBJ, EQ 10 bandas + 4 paramétricas, remuestreador polifásico sinc (Blackman 64 taps × 256 fases, con bypass exacto cuando ratio≈1), FFT radix-2 para el espectro; cobertura de tests de regresión (bypass + THD a 44.1→48 kHz) |
+| `ahead.rs` | Decodificado por adelantado (2026-12-04): un hilo por pista lee y decodifica ~1,5 s por delante en un anillo sin cerrojos; la llamada de audio solo copia de memoria (nunca disco, registro ni esperas). Silencio si el hilo se atrasa; búsquedas sin esperar |
 | `player.rs` | Motor: doble tubería (cur + next para crossfade equal-power), fades por muestra, ReplayGain como ganancia, hilo de audio CPAL/WASAPI, eventos hacia la UI; **supervisor de reconexión** ante dispositivo desconectado en caliente (reintentos + backoff, expone `audio_error` en `get_state`) |
 | `exclusive.rs` | Salida WASAPI exclusiva bit-perfect (IAudioClient COM), tasa nativa del archivo, fallback a compartido (solo Windows, `#![cfg(target_os = "windows")]`). *Bug corregido 2026-09-25: el bucle de render confundía `try_recv()==Ok` con "canal cerrado"; el cierre real es un variant `Disconnected` — un fallo de hardware se camuflaba como cierre limpio* |
 | `rg.rs` | Análisis EBU R128 (ponderación K, doble puerta), referencia −18 LUFS |
@@ -80,9 +81,9 @@ Nombres reales en el código (verificado 2026-10-03; esta sección citaba ids qu
 - `index.html`: paneles biblioteca / mezclador+descargador / cola + barra de controles
 - `styles.css`: **glassmorphism** (paneles translúcidos con blur), paleta neutra institucional (grises + azul marino; verde=éxito, rojo=error), tema claro/oscuro automático, modo mini
 - `app.js`: sin frameworks; ahora con **ESLint** (`npm run lint`), en CI y en el checklist de `CONTRIBUTING.md`
-  - Sondeo del motor cada **250 ms** (`get_state`); **cebo del crossfade** cuando la pista entra en la ventana del fade (`prime_file`) y avance automático de la cola al promover el motor
+  - Sondeo del motor (`get_state`) cada **250 ms** sonando (1 s con la ventana escondida, 2 s en reposo; los eventos `enn://status`, `enn://ended` y `enn://tick` lo despiertan al momento); **cebo del crossfade** cuando la pista entra en la ventana del fade (`prime_file`) y avance automático de la cola al promover el motor
   - Descargador: sondeo 400 ms con panel abierto, título real, chips de estado, sonidos WebAudio (campanilla/error), mensajes de error amigables
-  - Espectro a 12 fps solo con el mezclador visible (también alimenta el fondo audio-reactivo y la vista "Ahora suena"); waveform bajo la barra de progreso
+  - Espectro a 12 fps solo con el mezclador visible (también alimenta el fondo audio-reactivo y la vista "Ahora suena") (la onda bajo la barra de progreso se quitó con el estilo «Minimal», B7)
   - Render por ventanas de la biblioteca (500 + 300 al scroll); carátulas con IntersectionObserver
   - Navegación por teclado en la vista Todas (cursor con flechas/Home/End, Enter reproduce); vistas Por género/Por año además de Por artista
 
@@ -95,7 +96,7 @@ Nombres reales en el código (verificado 2026-10-03; esta sección citaba ids qu
 
 ## Comunicación
 
-- Comandos tipados `#[tauri::command]` (~40 en `invoke_handler`): incluye `prime_file` (crossfade), `set_exclusive`, `set_param_band`, `get_spectrum`, `waveform`, `tags_write`, `rg_scan_start`, `reveal_in_folder`, `download_cancel`
+- Comandos tipados `#[tauri::command]` (86 en `invoke_handler`, 2026-12-05): incluye `prime_file` (crossfade), `set_exclusive`, `set_param_band`, `get_spectrum`, `waveform` y `lib_clear` (sin uso en la interfaz), `tags_write`, `rg_scan_start`, `reveal_in_folder`, `download_cancel`
 - Eventos: `download://progress`, `download://finished`, `enn://rg` (análisis ReplayGain), `enn://media` (anterior/siguiente desde SMTC/hotkeys), `enn://ui` (mezclador desde hotkey)
 
 ## Rutas de datos
@@ -118,3 +119,25 @@ Nombres reales en el código (verificado 2026-10-03; esta sección citaba ids qu
 3. Descargas **serie**, no paralelas
 4. Playlists de la app en el **directorio de configuración**, no dentro de la primera carpeta de música
 5. `playlist_add/remove` edita el M3U8 sin decodificar los archivos referenciados
+
+## Beta 0.2 (al día el 2026-12-02)
+
+Lo que cambió desde la 0.1. El detalle de cada pieza, en su sprint: [[Sprint 7 - Tareas]] y los anteriores.
+
+| Módulo nuevo o cambiado | Qué hace |
+|---|---|
+| `downloader.rs` | Cola con hilos en paralelo (3 de fábrica, 1–6), pausa por 429, reanudar al reabrir, limpieza de restos al cancelar **o fallar** (2026-11-26) |
+| `ytmusic.rs`, `preview.rs` | Buscador de YouTube Music y vista previa de 10 s (resolución por adelantado, corte con ffmpeg) |
+| `insights.rs`, `enrich.rs`, `radio.rs`, `taxonomy.rs` | Escuchas, etiquetas en línea (Deezer, iTunes, YouTube Music, Last.fm opcional), radio «sigue el hilo» y recomendaciones; `main_genre` para la vista Géneros |
+| `video.rs`, `video_store.rs`, `video_match.rs` | Video de fondo: búsqueda (propia subida u oficial), descarga, imagen fija, tope de espacio, conexión medida, por adelantado; sin red no apunta «no tiene» |
+| `prefs.rs` | `prefs.json`, el almacén de `ui/prefs.js` (Personalizar) |
+| `logfile.rs`, `diag.rs` | `logs/enn.log` con rotación, pánicos, «Copiar diagnóstico» |
+| `migrate.rs` | `version.json`; primer arranque o copia en `Respaldo 0.1/` antes de migrar |
+| `updates.rs` | `tauri-plugin-updater`: canal `canal-beta/latest.json`, firma con claves propias, nunca reinicia sola |
+| `tools.rs` | Actualizador de yt-dlp (semanal, SHA-256; se puede apagar) |
+
+**Interfaz**: módulos sueltos en `ui/` (`search.js`, `reco.js`, `bgvideo.js`, `collections.js`, `welcome.js`, `toastkit.js`, `prefs.js`, `personalize.js`, `motion.js`…), cada uno con sus pruebas en `ui/tests` (`node --test`).
+
+**Rutas de datos nuevas** (en `%APPDATA%\com.enn.player\`): `prefs.json`, `insights.json`, `version.json`, `logs/`, `Video/` (con `index.json`), `PreviewCache/`, `tools/` (yt-dlp actualizado), `Respaldo 0.1/`.
+
+**Publicación**: `.github/workflows/release.yml` (etiqueta `v*` → instalador NSIS por usuario, SignPath opcional, `latest.json`, *pre-release* y `canal-beta`). Licencias en `ui/licenses/` (`scripts/licenses.mjs` regenera las de Rust).

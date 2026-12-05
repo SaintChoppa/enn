@@ -263,7 +263,7 @@ test("reset por id y por sección", () => {
   p.on("*", (v, id) => vistos.push(id));
   p.reset("library");
   assert.equal(p.get("library.layout"), "rows");
-  assert.equal(p.get("library.width"), 320);
+  assert.equal(p.get("library.width"), 400); // de fábrica desde 2026-11-26 (auditoría n.º 7)
   assert.equal(p.get("radio.on"), true); // otra sección: intacta
   assert.ok(vistos.includes("library.layout") && vistos.includes("library.width"));
 });
@@ -517,4 +517,31 @@ test("copia de una versión anterior sin las claves nuevas: esas sí se migran d
   assert.equal(p.get("reco.frequency"), "nunca");
   assert.deepEqual(r.migrated, ["reco.frequency"]);
   assert.equal(JSON.parse(cache.raw)["reco.frequency"], "nunca");
+});
+
+// ---------------------------------------------------------------- valores de fábrica que cambian
+test("cambio de valor de fábrica: quien tenía el de antes pasa al nuevo, una sola vez; lo elegido se respeta", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const viejo = createPrefs({ cache: fakeCache(JSON.stringify({ _rev: 5, "edge.intensity": 40 })), backend: fakeBackend({ _rev: 5, "edge.intensity": 40 }) });
+  viejo.loadSync();
+  await viejo.load();
+  assert.equal(viejo.get("edge.intensity"), 10, "40 era el de fábrica: pasa a 10");
+  assert.equal(PREFS_SCHEMA.find((e) => e.id === "edge.intensity").default, 10);
+
+  const elegido = createPrefs({ cache: fakeCache(JSON.stringify({ _rev: 5, "edge.intensity": 60 })), backend: fakeBackend({ _rev: 5, "edge.intensity": 60 }) });
+  elegido.loadSync();
+  await elegido.load();
+  assert.equal(elegido.get("edge.intensity"), 60, "lo que eligió el usuario no se toca");
+
+  // ya migrado: si después vuelve a poner 40, se queda en 40
+  const cache = fakeCache(null);
+  const backend = fakeBackend({});
+  const p = createPrefs({ cache, backend });
+  p.loadSync();
+  await p.load();
+  p.set("edge.intensity", 40);
+  const p2 = createPrefs({ cache, backend: fakeBackend(JSON.parse(cache.raw)) });
+  p2.loadSync();
+  await p2.load();
+  assert.equal(p2.get("edge.intensity"), 40);
 });

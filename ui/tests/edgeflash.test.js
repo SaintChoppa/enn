@@ -6,7 +6,9 @@ import {
   MAX_PER_SEC,
   MIN_GAP_MS,
   createLimiter,
-  createThreshold,
+  beatPeriod,
+  estimatePeriod,
+  createBeatClock,
   envelope,
   edgesFor,
   peakOpacity,
@@ -61,29 +63,6 @@ test("limitador: ataques simultáneos (los tres bandas a la vez) cuentan como un
   assert.equal(lim.allow(1350), true);
 });
 
-test("umbral adaptativo: una canción densa y pareja casi no destella", () => {
-  const th = createThreshold();
-  let pasan = 0;
-  for (let i = 0; i < 400; i++) if (th.pass(0, 0.8)) pasan++;
-  assert.ok(pasan < 400 * 0.05, `${pasan} de 400`);
-});
-
-test("umbral adaptativo: en una canción suave los golpes que destacan sí pasan", () => {
-  const th = createThreshold();
-  const r = rng(3);
-  let pasan = 0;
-  for (let i = 0; i < 400; i++) {
-    const golpe = i % 10 === 0;
-    if (th.pass(0, golpe ? 0.75 : 0.35 + r() * 0.05) && golpe) pasan++;
-  }
-  assert.ok(pasan >= 30, `solo ${pasan} de 40 golpes`);
-});
-
-test("umbral: lo muy flojo (voz, música casi en silencio) nunca fuerza un destello", () => {
-  const th = createThreshold();
-  for (let i = 0; i < 200; i++) assert.equal(th.pass(1, 0.6 * 0.3), false);
-});
-
 test("envolvente: sube en 30 ms y cae en ~280 ms", () => {
   assert.equal(envelope(-5), 0);
   assert.equal(envelope(0), 0);
@@ -120,29 +99,112 @@ test("solo en Simple, sonando, con la ventana a la vista y sin Mínimas", () => 
   }
 });
 
-test("el controlador: 10 000 ataques al azar respetan la norma y la luz se apaga sola", () => {
+// ---------------------------------------------------------------- al compás (2026-11-24)
+
+/// Ataques de graves en los pulsos de `bpm` desde `t0` (ms), con un poco de
+/// imprecisión y algún golpe a destiempo, como en la música de verdad.
+function graves(bpm, t0, n, r, { jitter = 12, extra = true } = {}) {
+  const p = 60000 / bpm;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    out.push(t0 + i * p + (r() - 0.5) * 2 * jitter);
+    if (extra && i % 3 === 1) out.push(t0 + i * p + p * 0.5 + (r() - 0.5) * 20); // contratiempo
+  }
+  return out.sort((a, b) => a - b);
+}
+
+test("periodo del pulso: el BPM de la canción; por encima de ~171 BPM, a medio tiempo", () => {
+  assert.equal(beatPeriod(120), 500);
+  assert.ok(Math.abs(beatPeriod(81) - 740.74) < 0.01);
+  assert.equal(beatPeriod(200), 600, "200 BPM: 300 ms < 350 → cada dos pulsos");
+  for (const b of [null, undefined, 0, NaN, -5, 1000]) assert.equal(beatPeriod(b), null, String(b));
+});
+
+test("sin BPM conocido: se estima de los graves (con contratiempos y algo de imprecisión)", () => {
+  const r = rng(21);
+  const p = estimatePeriod(graves(128, 1000, 16, r));
+  assert.ok(p && Math.abs(p - 60000 / 128) / (60000 / 128) < 0.02, `periodo ${p}`);
+  assert.equal(estimatePeriod([1000, 1500]), null, "con dos golpes no se sabe");
+});
+
+test("con BPM: se engancha a los graves y los pulsos caen sobre ellos", () => {
+  const r = rng(4);
+  const c = createBeatClock();
+  c.setBpm(120);
+  const hits = graves(120, 1000, 20, r);
+  for (const t of hits) c.onset(t, 0, 0.8);
+  // los pulsos siguientes caen a ±25 ms de donde están de verdad (1000 + 500·k)
+  let t = hits.at(-1);
+  for (let i = 0; i < 4; i++) {
+    const nb = c.next(t);
+    const real = 1000 + Math.round((nb - 1000) / 500) * 500;
+    assert.ok(Math.abs(nb - real) <= 25, `pulso en ${nb}, el real en ${real}`);
+    t = nb;
+  }
+});
+
+test("sin BPM: también va al compás, con el tempo estimado", () => {
+  const r = rng(9);
+  const c = createBeatClock();
+  c.setBpm(null);
+  const hits = graves(96, 0, 24, r);
+  for (const t of hits) c.onset(t, 0, 0.8);
+  const p = 60000 / 96;
+  const nb = c.next(hits.at(-1));
+  const real = Math.round(nb / p) * p;
+  assert.ok(Math.abs(nb - real) <= 30, `pulso en ${nb}, el real en ${real}`);
+});
+
+test("en silencio (sin golpes un rato) no hay pulso; vuelve con la música", () => {
+  const c = createBeatClock();
+  c.setBpm(120);
+  for (let i = 0; i < 8; i++) c.onset(1000 + i * 500, 0, 0.8);
+  assert.notEqual(c.next(4600), null);
+  assert.equal(c.next(1000 + 7 * 500 + 3000), null, "3 s sin nada: quieto");
+  c.onset(8000, 0, 0.8);
+  assert.notEqual(c.next(8000), null);
+});
+
+test("si la música salta (buscar en la barra), se vuelve a enganchar en pocos golpes", () => {
+  const c = createBeatClock();
+  c.setBpm(120);
+  for (let i = 0; i < 10; i++) c.onset(1000 + i * 500, 0, 0.8);
+  // salto: los pulsos ahora caen 230 ms más tarde
+  for (let i = 0; i < 6; i++) c.onset(6230 + i * 500, 0, 0.8);
+  const nb = c.next(8730);
+  assert.ok(Math.abs(nb - 9230) <= 30, `pulso en ${nb}, debería ser 9230`);
+});
+
+test("el controlador al compás: 10 000 pulsos al azar respetan la norma y la luz se apaga sola", () => {
   const r = rng(11);
   const starts = [];
   let last = { top: 0, bottom: 0, left: 0, right: 0 };
   const fx = createEdgeFlash({ apply: (v) => (last = v), onStart: (t) => starts.push(t) });
-  let t = 0;
+  let t = 1000;
+  let bpm = 120;
+  fx.setBpm(bpm);
   for (let i = 0; i < 10_000; i++) {
-    t += r() * 90;
-    // el análisis llega 90 ms antes de que suene: se enciende al sonar
-    fx.push([{ b: Math.floor(r() * 3), s: 0.3 + r() * 0.7, t: t / 1000 }], 0.09, 0.4);
-    fx.tick(t);
+    if (i % 400 === 0) fx.setBpm((bpm = 70 + Math.floor(r() * 140))); // otra canción
+    fx.push([{ b: 0, s: 0.3 + r() * 0.7, t: t / 1000 }], 0, 0.4);
+    const nb = fx.nextBeat(t);
+    if (nb !== null) {
+      fx.fire(nb, 0.4);
+      fx.tick(nb);
+    }
+    t += (60000 / bpm) * (0.9 + r() * 0.2);
   }
-  assert.ok(starts.length > 50, `solo ${starts.length}`);
+  assert.ok(starts.length > 1000, `solo ${starts.length}`);
   cumpleLaNorma(starts);
   for (const v of Object.values(last)) assert.ok(v <= 0.35 + 1e-9);
-  // un segundo sin ataques: todo a cero y nada que dibujar
-  assert.equal(fx.tick(t + 1000), false);
+  assert.equal(fx.tick(t + 2000), false);
   assert.deepEqual(last, { top: 0, bottom: 0, left: 0, right: 0 });
 });
 
-test("el destello cae en el momento en que suena (análisis + adelanto)", () => {
-  const starts = [];
-  const fx = createEdgeFlash({ apply() {}, onStart: (t) => starts.push(t) });
-  fx.push([{ b: 0, s: 1, t: 2 }], 0.09, 0.4);
-  assert.deepEqual(starts, [2090]);
+test("el pulso se mide en el tiempo en que suena: análisis + adelanto", () => {
+  const fx = createEdgeFlash({ apply() {} });
+  fx.setBpm(120);
+  // el análisis llega 90 ms antes de que suene: el golpe es en 2090
+  for (let i = 0; i < 6; i++) fx.push([{ b: 0, s: 1, t: 2 + i * 0.5 }], 0.09, 0.4);
+  const nb = fx.nextBeat(2090 + 5 * 500);
+  assert.ok(Math.abs(nb - (2090 + 6 * 500)) <= 5, `pulso en ${nb}`);
 });

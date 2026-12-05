@@ -216,7 +216,9 @@ pub fn open(
                         break;
                     }
                     let n_units = avail as usize * fmt.channels as usize;
+                    let mut perf_locked = 0u64;
                     let filled = if let Ok(mut c) = core.lock() {
+                        perf_locked = crate::perf::audio_cb_begin();
                         // la muestra más nueva sonará cuando se vacíe el búfer entero
                         c.dev_latency_s = buffer_frames as f32 / fmt.rate.max(1) as f32;
                         if fmt.float {
@@ -247,7 +249,12 @@ pub fn open(
                     if render.ReleaseBuffer(avail, flags).is_err() {
                         break;
                     }
-                    crate::perf::audio_cb_end(perf_t0, perf_period_us);
+                    crate::perf::audio_cb_end(
+                        perf_t0,
+                        perf_locked,
+                        perf_period_us,
+                        buffer_frames as u64 * 1_000_000 / fmt.rate.max(1) as u64,
+                    );
                 }
                 let _ = client.Stop();
                 if stopped_by_caller {

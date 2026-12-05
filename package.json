@@ -1,14 +1,14 @@
 {
   "name": "enn",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
     "build": "tauri build",
     "build:css": "tailwindcss -i ui/tw-input.css -o ui/tw-output.css --minify",
     "watch:css": "tailwindcss -i ui/tw-input.css -o ui/tw-output.css --watch",
-    "lint": "eslint ui/app.js ui/palette.js ui/search.js ui/select.js ui/viz ui/prefs.js ui/motion.js ui/perf.js ui/dl-anim.js ui/reco.js ui/lab.js ui/wave.js ui/modeswitch.js ui/personalize.js ui/edgeflash.js ui/tests",
+    "lint": "eslint ui/app.js ui/palette.js ui/search.js ui/select.js ui/viz ui/prefs.js ui/motion.js ui/perf.js ui/dl-anim.js ui/reco.js ui/lab.js ui/wave.js ui/modeswitch.js ui/personalize.js ui/edgeflash.js ui/volume.js ui/videobar.js ui/trackend.js ui/bgvideo.js ui/collections.js ui/toastkit.js ui/welcome.js ui/tests && node --check ui/dev-mock.js",
     "test": "node --test \"ui/tests/**/*.test.js\""
   },
   "devDependencies": {

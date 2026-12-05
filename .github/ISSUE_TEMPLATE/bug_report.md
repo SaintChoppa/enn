@@ -14,12 +14,17 @@ labels: bug
 2.
 3.
 
-**Environment**
-- OS + version:
-- Enn version (Help/About, or the installer filename):
-- Output mode: shared / exclusive (bit-perfect)
-- Output device (if audio-related):
+**Diagnostics**
+In Enn: **Ajustes → Acerca de Enn → Copiar diagnóstico** (Settings → About →
+Copy diagnostics), then paste it here.
+It has the version, Windows, audio output and the latest warnings, with paths
+and titles hidden.
 
-**Logs**
-If it's an audio or playback issue, relaunch with `ENN_LOG=debug` set and
-attach the relevant lines from `%TEMP%\enn-debug.log` (Windows).
+```
+(paste here)
+```
+
+**Logs (optional)**
+For audio or playback issues, the full log is in
+`%APPDATA%\com.enn.player\logs\enn.log`. Check it before attaching: it may
+contain file names.
