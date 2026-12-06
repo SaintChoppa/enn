@@ -146,9 +146,9 @@ updated: 2026-09-25
 
 ## 13. 📄 Documentación y presentación como portafolio
 
-- [ ] 🟡 `S` Sección de **arquitectura con diagrama** más visual en el README (ya hay un diagrama ASCII — considerar uno más elaborado para GitHub).
+- [x] 🟡 `S` Sección de **arquitectura con diagrama** más visual en el README: diagrama Mermaid en «Under the hood» (2026-12-06).
 - [x] 🟡 `S` `CONTRIBUTING.md` + issues templates — ✅ hecho (y de paso, arreglados los `clippy`/`fmt` que el propio CONTRIBUTING.md ahora exige en el checklist de PR).
-- [ ] 🟢 `S` Capturas/GIF de features clave (ahora mismo solo hay una imagen estática `docs/enn-ui.png`).
+- [x] 🟢 `S` Capturas de features clave: cuatro en `docs/screenshots/` (Simple con video, Studio, descargas, personalizar) (2026-12-06). Falta un GIF, si se quiere.
 - [x] 🟢 `S` Sección "decisiones de diseño" — ✅ hecho: Rust+Tauri vs Electron, DSP propio vs librería, sin framework en el frontend.
 
 ---

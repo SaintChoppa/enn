@@ -11,6 +11,10 @@ tags: [enn, registro, changelog]
 
 ## 2026-12-06
 
+- [docs] **README reescrito desde cero**, en inglés (decidido por el propietario): cabecera centrada con insignias (CI, versión, plataforma, Rust, Tauri, licencia), captura grande del modo Simple con el video de fondo, tres funciones con su captura en dos columnas, tabla del resto, privacidad, diagrama Mermaid del motor, estructura y decisiones de diseño plegadas, compilación, problemas conocidos y contribuir. Aviso de que la interfaz está en español y nombres de menú tal como salen en la app. Cifras de la prueba de 8 horas (4 % de CPU, 20 MB el motor, ~600 MB con video).
+  - **Capturas nuevas** en `docs/screenshots/` (`simple`, `studio`, `download`, `personalize`), de la Enn instalada del propietario con su biblioteca real (decidido por él). Para la portada se eligió «Space Oddity» (David Bowie): el primer videoclip probado tenía bailarinas en bikini y demasiado movimiento. Esquinas redondeadas y sin el borde naranja de la ventana. Se quita `docs/enn-ui.png` (0.1). Enn quedó en pausa, como estaba.
+  - El icono de la app no va en la cabecera mientras falte el permiso del dibujo.
+  - Revisado con la API de Markdown de GitHub y Edge sin ventana; los avisos `[!NOTE]` y el diagrama Mermaid solo se ven bien en github.com. Sin commitear.
 - [motor] **Detector de cortes de audio**: el hueco entre llamadas se mide contra la cola que dejó la llamada anterior, no la que ve la llamada tardía (ya gastada) → [[Pruebas - Sprint 7#Arreglo del detector de cortes (2026-12-06, pedido por el propietario)]]. Prueba nueva; 197 de Rust. Sin commitear.
 - [pruebas] **Prueba de 8 horas** → [[Pruebas - Sprint 7#T7 — Prueba de 8 horas (2026-12-06, 00:23–08:23, pedida por el propietario)]]. 170 canciones y 100 videos sin un fallo; Rust plano en 19 MB, total entre 600 y 675 MB desde la 3.ª hora sin seguir creciendo, 4,1 % de CPU, 14 % de GPU, datos intactos. Los 286 «cortes de audio» son falsas alarmas del detector (huecos de 20,0–20,6 ms medidos contra la cola ya gastada).
 - [ci] **CI en verde en Linux, Windows y macOS** con `fa32510` (ejecución 47612445833), la primera desde los Sprints 6 y 7.
