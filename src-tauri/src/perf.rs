@@ -453,6 +453,8 @@ pub fn audio_cb_end(start_us: u64, locked_us: u64, period_us: u64, latency_us: u
 /// 0 = aún no se sabe, 1 = sí, 2 = no.
 static MMCSS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// Lo llama `jobs::register_pro_audio`, que solo existe en Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_mmcss(ok: bool) {
     MMCSS.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
 }

@@ -11,6 +11,7 @@ tags: [enn, registro, changelog]
 
 ## 2026-12-05
 
+- [ci] **CI en rojo tras subir los Sprints 6 y 7** → [[Pruebas - Sprint 7#CI en rojo tras subir los Sprints 6 y 7 (2026-12-05)]]. Linux: dos funciones solo de Windows marcadas como tales. Windows: la prueba de imagen fija se omite con el ffmpeg de relleno. Sin commitear.
 - [motor] [ui] **Instalada la Enn con la revisión de código** → [[Pruebas - Sprint 7#Reinstalación con la revisión de código (2026-12-05, 18:06)]]. Instalador firmado, puesto encima con `/S /UPDATE`; la prueba de reproducción pasa sobre la instalada (cruce a 1,97 s, 0 cortes) sin tocar los datos. Sin commitear.
 - [motor] [ui] [docs] **Revisión de todo el código** → [[Pruebas - Sprint 7#Revisión de todo el código (2026-12-05)]]. Arreglados: `insights.json` que a veces no se guardaba (dos guardados a la vez pisaban el temporal; `fsutil::write_atomic` de uno en uno y con temporal único), la foto de artista rota cuando YouTube Music da su silueta genérica, el video con restricción de edad que se reintentaba cada día (ahora se prueba otro), listas `.M3U` en mayúsculas, una referencia a `#dl-list` que ya no existe, 4 avisos de `npm audit` (herramientas) y los parches de `rustls`. README, `Características actuales` y `Arquitectura` al día. 3 pruebas nuevas (196 de Rust, 181 de interfaz). Prueba de reproducción en la Enn real: bien. Sin commitear.
 

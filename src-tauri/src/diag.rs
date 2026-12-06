@@ -33,6 +33,8 @@ pub struct Info {
 }
 
 /// «Microsoft Windows [Versión 10.0.26200.7171]» → «Windows 11 (10.0.26200.7171)».
+/// Solo se usa en Windows (y en las pruebas): en la CI de Linux no cuenta.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn os_from_ver(ver: &str) -> String {
     let num: String = ver
         .split(|c: char| !(c.is_ascii_digit() || c == '.'))

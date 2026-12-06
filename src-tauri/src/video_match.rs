@@ -840,6 +840,16 @@ mod tests {
             eprintln!("sin ffmpeg: se omite");
             return;
         };
+        // la CI pone un ffmpeg vacío de relleno: si no arranca, se omite
+        let runs = Command::new(&ffmpeg)
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !runs {
+            eprintln!("ffmpeg no arranca (relleno de la CI): se omite");
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("enn-still-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let make = |name: &str, src: &str| {

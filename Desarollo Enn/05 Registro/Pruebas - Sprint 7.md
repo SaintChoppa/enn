@@ -358,3 +358,12 @@ Pedida por el propietario («Sí, instálalo»). Instalador firmado (`Enn_0.2.0-
 - El `enn.exe` instalado difiere del compilado solo en los 3 bytes de la marca de empaquetado, como siempre.
 - Prueba de reproducción sobre la **instalada**, con copia previa de `insights.json`, `prefs.json`, `settings.json` y `library.json`: `ok: true`, 6 pasos, cruce a 1,97 s (1 cruce, 0 finales), 0 cortes.
 - Los cuatro archivos de datos quedaron idénticos y el registro no tiene avisos ni errores nuevos.
+
+### CI en rojo tras subir los Sprints 6 y 7 (2026-12-05)
+
+La CI del push `b91e841` falló en los dos sistemas:
+
+- **Linux**: `os_from_ver` (diag.rs) y `set_mmcss` (perf.rs) solo se usan en Windows; en Linux salen como «nunca usadas» y `clippy -D warnings` lo da por error. Ahora llevan `#[cfg_attr(not(windows), allow(dead_code))]`.
+- **Windows**: `video_match::tests::imagen_fija_con_clips_de_verdad` usaba el ffmpeg vacío de relleno que pone la CI («ffmpeg no generó quieto.mp4»). Ahora comprueba antes que ffmpeg arranca (`-version`) y, si no, se omite, como cuando no hay ffmpeg. Comprobado que un `ffmpeg.exe` vacío no arranca (error 193).
+
+Local: fmt, clippy y 196 pruebas bien. Linux no se puede compilar en este equipo: se sabrá en la CI si sale algo más ahora que pasa de la compilación.
