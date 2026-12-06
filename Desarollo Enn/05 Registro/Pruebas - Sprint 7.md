@@ -379,3 +379,28 @@ El propietario: «el video se ve borroso, de baja calidad». Causas, de más a m
 **Arreglo de paso** (`video_store::format_for`): el códec ya no manda sobre la calidad. Antes, «AV1 hasta `h`» iba primero, así que si una subida tenía AV1 solo en menos calidad que la pedida, se bajaba ese en vez del VP9/H.264 de más calidad. Ahora va por escalones (1080, 720, 480) y dentro de cada uno AV1 → VP9 → H.264; por escalones y no por altura exacta por las subidas con bandas (1280×676). En 8 subidas reales elige lo mismo que antes (YouTube suele tener AV1 en todas las calidades o en ninguna): es un caso raro, no la causa. Prueba `calidades` ampliada; 196 de Rust, clippy y fmt bien.
 
 Pendiente del propietario: subir «Calidad del video» a «Máxima (1080p)»; los guardados en 720p se vuelven a bajar al sonar (≈ 12 MB por canción).
+
+## T7 — Prueba de 8 horas (2026-12-06, 00:23–08:23, pedida por el propietario)
+
+**Cómo**: igual que la de 3 horas. La Enn **instalada** del propietario (con la revisión de código, sin el cambio de `format_for`), sonando sola en modo radio, Fondo en Video a 720p, en Simple y en reposo. Una muestra cada 30 s: 960 muestras, 479,6 minutos. Antes se copiaron `library`, `settings`, `prefs` e `insights`.
+
+**Qué sonó**: **170 canciones** seguidas (7,96 h de audio), 97 distintas: con esta biblioteca la radio repite 73 de ellas en 8 horas. 100 videos de fondo (67 sincronizados, 33 de ambiente), todos precargados. Enn sigue abierta al acabar (PID 19536), con los mismos 7 procesos todo el rato.
+
+| Medida | Resultado | Lectura (frente a la de 3 h) |
+|---|---|---|
+| Memoria del proceso de Rust | mediana 16,8 MB la 1.ª hora → 19,4 MB la 8.ª (+0,36 MB/h); plana desde la 4.ª (18,9–19,4) | ✅ no crece |
+| Memoria privada total (con WebView2) | medianas por hora 564, 568, 632, 653, 639, 604, 672, 674 MB; entre 502 y 861 MB | ✅ sube la 2.ª–3.ª hora y luego oscila, sin seguir creciendo (3 h: 497 → 599) |
+| CPU | **49 % de un núcleo de media** (4,1 % de la máquina de 12 hilos); p95 56 % | ✅ menos que en la de 3 h (70 %) |
+| GPU 3D | mediana 14 %, p95 16 %, máx 28 % | ✅ menos (3 h: 18 %, máx 53 %) |
+| GPU motor de video | mediana 3,2 %, máx 10 % | igual |
+| Archivos de datos | `library`, `settings` y `prefs` idénticos; `insights` creció (51,7 → 53,6 KB, son las escuchas); los cuatro, JSON válido | ✅ |
+| Avisos y errores | un fallo del dispositivo de salida a las 00:24 («no longer available»), reconectado en 0,5 s; «No se pudo comprobar» la actualización (esperado, aún no hay publicación) | ✅ |
+| «Cortes de audio» | **286**, de 29 a 41 por hora, **todos huecos de 20,0–20,6 ms** entre llamadas de 10 ms | ⚠️ falsa alarma, ver abajo |
+
+**Los 286 «cortes»**: son llamadas que llegan entre 0 y 0,6 ms más tarde de dos periodos (una llamada perdida). El detector compara el hueco con la cola del dispositivo **medida en la llamada que llega tarde**, y esa cola ya bajó lo mismo que duró el retraso: con unos 30 ms en cola y un hueco de 20 ms, la llamada tardía ve 10 ms + 10 ms del búfer = 20 ms, y 20,1 > 20 cuenta como corte. Esa llamada aún encontró audio en cola, así que el dispositivo no se quedó vacío. La comparación correcta es con la cola de la llamada **anterior**. No hay ninguna llamada lenta ni ningún hueco grande: la peor separación son 20,6 ms. No se oyó la prueba: que no suenan es lo que dicen las cifras, no algo comprobado de oído.
+
+### Arreglo del detector de cortes (2026-12-06, pedido por el propietario)
+
+Un hueco entre llamadas se compara ahora con la cola de audio que dejó la llamada **anterior** (`perf::AudioCounters::record_wait`, campo nuevo `prev_queue`), con un mínimo de 2 periodos como antes. Una llamada lenta se sigue comparando con su propia cola. El corte guarda si fue lento (`Glitch::slow`) en vez de deducirlo del aguante, porque ahora el aguante de un hueco y el de una llamada lenta pueden ser distintos. `gap_reset` y `reset` olvidan la cola anterior: al reabrir el dispositivo no vale la del de antes.
+
+Prueba nueva `el_hueco_se_mide_contra_la_cola_de_la_llamada_anterior` con el caso de la prueba de 8 h: 30 ms en cola y un hueco de 20,1 ms ya no cuentan; un hueco de 35 ms sí. Fallaba antes del cambio. fmt, clippy y **197** pruebas de Rust bien. Falta instalarlo para ver el contador en una sesión larga real.

@@ -42,7 +42,7 @@ tags: [enn, kanban, seguimiento]
 - [ ] Beta 0.2 · Sprint 4: revisión a mano del movimiento por el propietario (tacto en su monitor, a velocidad normal y a cámara lenta; y al día siguiente)
 - [ ] Beta 0.2 · Rendimiento: el visualizador a pantalla completa gasta +8,5 puntos de CPU y +25 de GPU sobre no tener nada ([[Pruebas - Sprint 6]])
 - [ ] Beta 0.2 · Rendimiento: tarea de 71–93 ms en la primera entrada a Studio de cada sesión ([[Pruebas - Sprint 4]])
-- [ ] Beta 0.2 · Sprint 7 — Estabilizar, empaquetar y lanzar ([[Sprint 7 - Beta]]): T1–T6 hechas; T7 en curso: instalación encima de la 0.1, revisión de código y prueba de 3 h hechas; seguridad hecha (2026-12-04); faltan 8 h (si el propietario la quiere), actualización real y matriz ([[Sprint 7 - Tareas]])
+- [ ] Beta 0.2 · Sprint 7 — Estabilizar, empaquetar y lanzar ([[Sprint 7 - Beta]]): T1–T6 hechas; T7 en curso: instalación encima de la 0.1, revisión de código y prueba de 3 h hechas; seguridad hecha (2026-12-04); prueba de 8 h hecha (2026-12-06); faltan actualización real y matriz ([[Sprint 7 - Tareas]])
 - [ ] Logo: confirmar permiso o licencia del dibujo antes de publicar el repo (ADR #132)
 - [ ] Probar de oído la salida exclusiva tras la corrección del 2026-11-09 (archivos de 44,1 / 96 kHz)
 - [ ] Visualizador: revisión del propietario (difuminado, movimiento, sincronía del pulso con el golpe)

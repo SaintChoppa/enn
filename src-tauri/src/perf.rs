@@ -183,15 +183,18 @@ pub struct Glitch {
     pub wait_us: u64,
     /// lo que dura su búfer
     pub period_us: u64,
-    /// lo que aguanta la cola del dispositivo sin llamada (el mayor de 2
-    /// periodos y la latencia de salida): por debajo no se oye nada
+    /// lo que aguantaba la cola del dispositivo (el mayor de 2 periodos y
+    /// la latencia de salida): por debajo no se oye nada. Para un hueco, la
+    /// cola que dejó la llamada anterior; para una llamada lenta, la suya
     pub budget_us: u64,
+    /// la propia llamada tardó más de lo que aguanta la cola (el corte es suyo)
+    pub slow: bool,
 }
 
 impl Glitch {
     /// La propia llamada tardó más de lo que aguanta la cola (el corte es suyo).
     pub fn slow(&self) -> bool {
-        self.dur_us > self.budget_us
+        self.slow
     }
 }
 
@@ -208,6 +211,7 @@ struct Slot {
     wait: AtomicU64,
     period: AtomicU64,
     budget: AtomicU64,
+    slow: AtomicBool,
 }
 
 /// Contadores de la llamada de audio. Todo atómico: se actualiza desde el
@@ -220,6 +224,8 @@ pub struct AudioCounters {
     last_start: AtomicU64,
     /// la llamada anterior fue lenta (su hueco con la siguiente ya está dicho)
     prev_slow: AtomicBool,
+    /// audio en cola que dejó la llamada anterior (µs; 0 = no se sabe)
+    prev_queue: AtomicU64,
     hist: [AtomicU64; BUCKETS],
     /// cortes escritos hasta ahora (el siguiente va en `head % RING`)
     head: AtomicU64,
@@ -239,6 +245,7 @@ impl AudioCounters {
             wait: Z,
             period: Z,
             budget: Z,
+            slow: AtomicBool::new(false),
         };
         AudioCounters {
             calls: Z,
@@ -246,6 +253,7 @@ impl AudioCounters {
             late: Z,
             last_start: Z,
             prev_slow: AtomicBool::new(false),
+            prev_queue: Z,
             hist: [Z; BUCKETS],
             head: Z,
             ring: [S; RING],
@@ -265,6 +273,9 @@ impl AudioCounters {
     /// y la latencia de salida `latency_us`: mientras la cola del dispositivo
     /// tenga audio, un retraso no se oye (2026-12-04: con 2 periodos a secas,
     /// 213 de 241 «cortes» eran huecos de 20–25 ms con 46 ms en cola).
+    /// El hueco se compara con la cola que dejó la llamada ANTERIOR: la que
+    /// ve la llamada tardía ya se gastó durante el retraso (2026-12-06: 286
+    /// «cortes» de 20,0–20,6 ms en la prueba de 8 h por medir con esa).
     #[inline]
     pub fn record_wait(
         &self,
@@ -284,12 +295,14 @@ impl AudioCounters {
         } else {
             0
         };
-        let budget_us = period_us.saturating_mul(2).max(latency_us);
-        let late = prev != 0 && period_us > 0 && gap_us > budget_us;
+        let prev_queue = self.prev_queue.swap(latency_us, Ordering::Relaxed);
+        let gap_budget_us = period_us.saturating_mul(2).max(prev_queue);
+        let late = prev != 0 && period_us > 0 && gap_us > gap_budget_us;
         if late {
             self.late.fetch_add(1, Ordering::Relaxed);
         }
-        let slow = period_us > 0 && dur_us > budget_us;
+        let slow_budget_us = period_us.saturating_mul(2).max(latency_us);
+        let slow = period_us > 0 && dur_us > slow_budget_us;
         let was_slow = self.prev_slow.swap(slow, Ordering::Relaxed);
         // un hueco que solo es la llamada lenta de antes ya está anotado
         if slow || (late && !was_slow) {
@@ -299,7 +312,8 @@ impl AudioCounters {
                 dur_us,
                 wait_us: wait_us.min(dur_us),
                 period_us,
-                budget_us,
+                budget_us: if slow { slow_budget_us } else { gap_budget_us },
+                slow,
             });
         }
     }
@@ -317,6 +331,7 @@ impl AudioCounters {
         s.wait.store(g.wait_us, Ordering::Relaxed);
         s.period.store(g.period_us, Ordering::Relaxed);
         s.budget.store(g.budget_us, Ordering::Relaxed);
+        s.slow.store(g.slow, Ordering::Relaxed);
         s.seq.store(n + 1, Ordering::Release);
     }
 
@@ -340,6 +355,7 @@ impl AudioCounters {
                 wait_us: s.wait.load(Ordering::Relaxed),
                 period_us: s.period.load(Ordering::Relaxed),
                 budget_us: s.budget.load(Ordering::Relaxed),
+                slow: s.slow.load(Ordering::Relaxed),
             };
             std::sync::atomic::fence(Ordering::Acquire);
             if s.seq.load(Ordering::Relaxed) != n + 1 {
@@ -355,6 +371,7 @@ impl AudioCounters {
     pub fn gap_reset(&self) {
         self.last_start.store(0, Ordering::Relaxed);
         self.prev_slow.store(false, Ordering::Relaxed);
+        self.prev_queue.store(0, Ordering::Relaxed);
     }
 
     pub fn reset(&self) {
@@ -362,6 +379,7 @@ impl AudioCounters {
         self.max_us.store(0, Ordering::Relaxed);
         self.late.store(0, Ordering::Relaxed);
         self.last_start.store(0, Ordering::Relaxed);
+        self.prev_queue.store(0, Ordering::Relaxed);
         for h in &self.hist {
             h.store(0, Ordering::Relaxed);
         }
@@ -803,6 +821,32 @@ mod tests {
         assert!(gs[1].slow());
         assert_eq!(gs[1].budget_us, lat);
         assert_eq!(a.snapshot().late, 1);
+    }
+
+    #[test]
+    fn el_hueco_se_mide_contra_la_cola_de_la_llamada_anterior() {
+        // prueba de 8 h (2026-12-06): 286 «cortes» de 20,0–20,6 ms. Con 30 ms
+        // en cola y un hueco de 20,1 ms, la llamada tardía ve la cola ya
+        // gastada (≈ 20 ms): eso no vacía el dispositivo y no es corte
+        let a = AudioCounters::new();
+        a.record_wait(0, 500, 0, 10_000, 30_000);
+        a.record_wait(10_000, 500, 0, 10_000, 30_000);
+        a.record_wait(30_100, 500, 0, 10_000, 19_900);
+        a.record_wait(40_100, 500, 0, 10_000, 30_000);
+        assert_eq!(a.drain(0).0.len(), 0);
+        assert_eq!(a.snapshot().late, 0);
+        // un hueco de 35 ms con 30 ms en cola sí vacía el dispositivo
+        a.record_wait(75_100, 500, 0, 10_000, 10_000);
+        let (gs, _, _) = a.drain(0);
+        assert_eq!(gs.len(), 1);
+        assert!(!gs[0].slow());
+        assert_eq!((gs[0].gap_us, gs[0].budget_us), (35_000, 30_000));
+        assert_eq!(a.snapshot().late, 1);
+        // al reabrir el dispositivo no vale la cola del de antes
+        a.gap_reset();
+        a.record_wait(500_000, 500, 0, 10_000, 0);
+        a.record_wait(525_000, 500, 0, 10_000, 0);
+        assert_eq!(a.drain(1).0.len(), 1);
     }
 
     #[test]

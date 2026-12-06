@@ -11,8 +11,11 @@ tags: [enn, registro, changelog]
 
 ## 2026-12-06
 
-- [ci] **CI: Windows en verde; Linux y macOS ya compilan** y fallaba solo `al_fallar_se_queda_el_audio_ya_convertido`: la prueba armaba la ruta con `C:\m\…` y fuera de Windows la barra invertida no separa carpetas. Ahora usa `Path::join`. Sin commitear.
-- [motor] **Videos borrosos** → [[Pruebas - Sprint 7#Videos borrosos (2026-12-06)]]. Causa: «Calidad del video» en 720p con la ventana a 1920×1080 (se amplía 1,5 veces) y 13 de 90 videos que en YouTube no pasan de 360p. De paso, `format_for` elige primero la calidad y luego el códec (antes un AV1 de menos calidad ganaba a un VP9/H.264 de más). Prueba ampliada; 196 de Rust. Sin commitear.
+- [motor] **Detector de cortes de audio**: el hueco entre llamadas se mide contra la cola que dejó la llamada anterior, no la que ve la llamada tardía (ya gastada) → [[Pruebas - Sprint 7#Arreglo del detector de cortes (2026-12-06, pedido por el propietario)]]. Prueba nueva; 197 de Rust. Sin commitear.
+- [pruebas] **Prueba de 8 horas** → [[Pruebas - Sprint 7#T7 — Prueba de 8 horas (2026-12-06, 00:23–08:23, pedida por el propietario)]]. 170 canciones y 100 videos sin un fallo; Rust plano en 19 MB, total entre 600 y 675 MB desde la 3.ª hora sin seguir creciendo, 4,1 % de CPU, 14 % de GPU, datos intactos. Los 286 «cortes de audio» son falsas alarmas del detector (huecos de 20,0–20,6 ms medidos contra la cola ya gastada).
+- [ci] **CI en verde en Linux, Windows y macOS** con `fa32510` (ejecución 47612445833), la primera desde los Sprints 6 y 7.
+- [ci] **CI: Windows en verde; Linux y macOS ya compilan** y fallaba solo `al_fallar_se_queda_el_audio_ya_convertido`: la prueba armaba la ruta con `C:\m\…` y fuera de Windows la barra invertida no separa carpetas. Ahora usa `Path::join`. Commit `fa32510`.
+- [motor] **Videos borrosos** → [[Pruebas - Sprint 7#Videos borrosos (2026-12-06)]]. Causa: «Calidad del video» en 720p con la ventana a 1920×1080 (se amplía 1,5 veces) y 13 de 90 videos que en YouTube no pasan de 360p. De paso, `format_for` elige primero la calidad y luego el códec (antes un AV1 de menos calidad ganaba a un VP9/H.264 de más). Prueba ampliada; 196 de Rust. Commit `fa32510`.
 
 ## 2026-12-05
 
