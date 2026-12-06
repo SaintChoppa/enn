@@ -367,3 +367,15 @@ La CI del push `b91e841` falló en los dos sistemas:
 - **Windows**: `video_match::tests::imagen_fija_con_clips_de_verdad` usaba el ffmpeg vacío de relleno que pone la CI («ffmpeg no generó quieto.mp4»). Ahora comprueba antes que ffmpeg arranca (`-version`) y, si no, se omite, como cuando no hay ffmpeg. Comprobado que un `ffmpeg.exe` vacío no arranca (error 193).
 
 Local: fmt, clippy y 196 pruebas bien. Linux no se puede compilar en este equipo: se sabrá en la CI si sale algo más ahora que pasa de la compilación.
+
+### Videos borrosos (2026-12-06)
+
+El propietario: «el video se ve borroso, de baja calidad». Causas, de más a menos peso:
+
+1. **Calidad en «Alta (720p)»** (`video.quality` = 720 en su `prefs.json`) con la ventana en la pantalla de 1920×1080: el video se amplía 1,5 veces. YouTube da su 720p muy comprimido (AV1 a 0,85–0,9 Mb/s en los mirados); a 1080p, 1,1–2,5 Mb/s.
+2. **Subidas que no tienen más**: de los 90 videos guardados, 69 son de 720p, 3 de 1080p, 5 de 480p y **13 de 360p o menos** (en 2 de 8 mirados con yt-dlp, 360p es lo máximo que hay). Esos se verán blandos con cualquier ajuste.
+3. Las cifras de kb/s que da `ffmpeg -i` para estos mp4 no valen (decía 26 kb/s para uno que va a 878): se midió por tamaño y duración.
+
+**Arreglo de paso** (`video_store::format_for`): el códec ya no manda sobre la calidad. Antes, «AV1 hasta `h`» iba primero, así que si una subida tenía AV1 solo en menos calidad que la pedida, se bajaba ese en vez del VP9/H.264 de más calidad. Ahora va por escalones (1080, 720, 480) y dentro de cada uno AV1 → VP9 → H.264; por escalones y no por altura exacta por las subidas con bandas (1280×676). En 8 subidas reales elige lo mismo que antes (YouTube suele tener AV1 en todas las calidades o en ninguna): es un caso raro, no la causa. Prueba `calidades` ampliada; 196 de Rust, clippy y fmt bien.
+
+Pendiente del propietario: subir «Calidad del video» a «Máxima (1080p)»; los guardados en 720p se vuelven a bajar al sonar (≈ 12 MB por canción).

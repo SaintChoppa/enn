@@ -1495,7 +1495,9 @@ mod tests {
     #[test]
     fn al_fallar_se_queda_el_audio_ya_convertido() {
         let stem = "Mr. Brightside - The Killers";
-        let keep = |n: &str| is_finished_audio(Path::new(&format!(r"C:\m\{n}")), stem);
+        // con `join` y no `C:\m\…`: en Linux y macOS la barra invertida no
+        // separa carpetas y el nombre salía con la ruta delante (CI, 2026-12-06)
+        let keep = |n: &str| is_finished_audio(&Path::new("m").join(n), stem);
         assert!(keep("Mr. Brightside - The Killers.flac"));
         assert!(keep("Mr. Brightside - The Killers.M4A"));
         for junk in [

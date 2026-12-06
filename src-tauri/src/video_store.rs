@@ -55,11 +55,29 @@ pub fn clamp_height(h: u32) -> u32 {
         .unwrap_or(480)
 }
 
-/// Formato de yt-dlp: solo imagen, hasta `h` de alto, el códec más ligero
-/// primero (AV1 → VP9 → H.264).
+/// Formato de yt-dlp: solo imagen, hasta `h` de alto. Primero la calidad y,
+/// dentro de cada escalón (1080, 720, 480), el códec más ligero (AV1 → VP9 →
+/// H.264). Antes el códec iba primero: si una subida tenía AV1 solo hasta
+/// 720p, con «Máxima» se bajaba ese 720p en vez del 1080p en VP9 o H.264
+/// (2026-12-05: los videos se veían borrosos). Por escalones y no por altura
+/// exacta, porque las subidas con bandas negras miden, p. ej., 1280×676.
 pub fn format_for(h: u32) -> String {
     let h = clamp_height(h);
-    format!("bv[height<={h}][vcodec^=av01]/bv[height<={h}][vcodec^=vp09]/bv[height<={h}][vcodec^=avc1]/bv[height<={h}]")
+    let mut tiers: Vec<String> = Vec::new();
+    let mut top = h;
+    for low in HEIGHTS.iter().rev().copied().filter(|x| *x < h).chain([0]) {
+        let range = if low > 0 {
+            format!("[height<={top}][height>{low}]")
+        } else {
+            format!("[height<={top}]")
+        };
+        for codec in ["av01", "vp09", "avc1"] {
+            tiers.push(format!("bv{range}[vcodec^={codec}]"));
+        }
+        top = low;
+    }
+    tiers.push(format!("bv[height<={h}]"));
+    tiers.join("/")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1007,7 +1025,25 @@ mod tests {
         assert_eq!(clamp_height(1080), 1080);
         assert_eq!(clamp_height(900), 720);
         assert_eq!(clamp_height(100), 480);
-        assert!(format_for(1080).starts_with("bv[height<=1080][vcodec^=av01]/"));
+        // la calidad manda: los tres códecs de 1080p antes que el AV1 de 720p
+        let f = format_for(1080);
+        let parts: Vec<&str> = f.split('/').collect();
+        assert_eq!(
+            &parts[..4],
+            [
+                "bv[height<=1080][height>720][vcodec^=av01]",
+                "bv[height<=1080][height>720][vcodec^=vp09]",
+                "bv[height<=1080][height>720][vcodec^=avc1]",
+                "bv[height<=720][height>480][vcodec^=av01]",
+            ]
+        );
+        assert_eq!(parts[6], "bv[height<=480][vcodec^=av01]");
+        assert_eq!(parts.last(), Some(&"bv[height<=1080]"));
+        assert_eq!(
+            format_for(480),
+            "bv[height<=480][vcodec^=av01]/bv[height<=480][vcodec^=vp09]/bv[height<=480][vcodec^=avc1]/bv[height<=480]"
+        );
+        assert!(format_for(720).starts_with("bv[height<=720][height>480][vcodec^=av01]/"));
         // los guardados antes de existir la calidad se leen como 480p
         let e: Entry =
             serde_json::from_str(r#"{"kind":"ok","id":"a","file":"a.mp4","checked":1}"#).unwrap();

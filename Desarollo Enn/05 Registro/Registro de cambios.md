@@ -9,6 +9,11 @@ tags: [enn, registro, changelog]
 
 **Regla**: cada cambio que se haga en el proyecto añade aquí una línea con su fecha, **arriba del todo**. El formato es `- [área] qué cambió → dónde (commit o «sin commitear»)`. Las áreas son `audio`, `ui`, `motor`, `build`, `ci`, `docs`, `bóveda` y `git`. El detalle largo va en la nota del tema y aquí solo el enlace.
 
+## 2026-12-06
+
+- [ci] **CI: Windows en verde; Linux y macOS ya compilan** y fallaba solo `al_fallar_se_queda_el_audio_ya_convertido`: la prueba armaba la ruta con `C:\m\…` y fuera de Windows la barra invertida no separa carpetas. Ahora usa `Path::join`. Sin commitear.
+- [motor] **Videos borrosos** → [[Pruebas - Sprint 7#Videos borrosos (2026-12-06)]]. Causa: «Calidad del video» en 720p con la ventana a 1920×1080 (se amplía 1,5 veces) y 13 de 90 videos que en YouTube no pasan de 360p. De paso, `format_for` elige primero la calidad y luego el códec (antes un AV1 de menos calidad ganaba a un VP9/H.264 de más). Prueba ampliada; 196 de Rust. Sin commitear.
+
 ## 2026-12-05
 
 - [ci] **CI en rojo tras subir los Sprints 6 y 7** → [[Pruebas - Sprint 7#CI en rojo tras subir los Sprints 6 y 7 (2026-12-05)]]. Linux: dos funciones solo de Windows marcadas como tales. Windows: la prueba de imagen fija se omite con el ffmpeg de relleno. Sin commitear.
